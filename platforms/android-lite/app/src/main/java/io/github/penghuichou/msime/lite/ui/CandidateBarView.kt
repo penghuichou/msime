@@ -16,6 +16,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.DrawableRes
+import androidx.core.graphics.ColorUtils
 import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.theme.MonetPalette
@@ -93,6 +94,11 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     }
 
     private var expanded = false
+    private var candidateFontSizeSp = 20f
+
+    fun setCandidateFontSizeSp(sp: Int) {
+        candidateFontSizeSp = sp.coerceIn(15, 26).toFloat()
+    }
 
     init {
         orientation = VERTICAL
@@ -115,9 +121,9 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             candidateContainer,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        candidateRow.addView(candidateScroll, LayoutParams(0, dp(46), 1f))
-        candidateRow.addView(expandBtn, LayoutParams(dp(42), dp(46)))
-        addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
+        candidateRow.addView(candidateScroll, LayoutParams(0, dp(48), 1f))
+        candidateRow.addView(expandBtn, LayoutParams(dp(42), dp(48)))
+        addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
         applyPalette(palette)
     }
@@ -193,17 +199,30 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         candidateScroll.scrollTo(0, 0)
 
         for ((pos, item) in candidates.withIndex()) {
+            if (pos > 0) {
+                // Gboard-style crisp vertical divider between candidates
+                val divider = View(context).apply {
+                    setBackgroundColor(ColorUtils.setAlphaComponent(palette.toolbarIcon, 78))
+                }
+                candidateContainer.addView(
+                    divider,
+                    LayoutParams(dp(1).coerceAtLeast(1), dp(20)).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                )
+            }
             val tv = TextView(context).apply {
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(4), dp(12), dp(4))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
+                minWidth = dp(48)
+                setPadding(dp(15), dp(4), dp(15), dp(4))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, candidateFontSizeSp)
                 typeface = if (pos == 0) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
 
                 val ssb = SpannableStringBuilder(item.word)
                 if (item.annotation.isNotEmpty()) {
                     val start = ssb.length
                     ssb.append(" ").append(item.annotation)
-                    ssb.setSpan(RelativeSizeSpan(0.66f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(RelativeSizeSpan(0.62f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     ssb.setSpan(
                         ForegroundColorSpan(palette.candidateAnnotationText),
                         start,

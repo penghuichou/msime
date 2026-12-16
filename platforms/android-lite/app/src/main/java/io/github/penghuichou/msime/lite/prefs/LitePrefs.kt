@@ -136,6 +136,11 @@ class LitePrefs(context: Context) {
         get() = prefs.getInt(KEY_BOTTOM_PADDING_EXTRA_DP, 32).coerceIn(0, 64)
         set(value) = prefs.edit().putInt(KEY_BOTTOM_PADDING_EXTRA_DP, value.coerceIn(0, 64)).apply()
 
+    /** Candidate bar font size in sp (15..26sp, default 20sp matching Gboard) */
+    var candidateFontSizeSp: Int
+        get() = prefs.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20).coerceIn(15, 26)
+        set(value) = prefs.edit().putInt(KEY_CANDIDATE_FONT_SIZE_SP, value.coerceIn(15, 26)).apply()
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS
         return raw.split("|").filter { it.isNotEmpty() }
@@ -223,6 +228,7 @@ class LitePrefs(context: Context) {
         private const val KEY_SWIPE_DOWN_SYMBOL = "swipe_down_symbol"
         private const val KEY_KEYBOARD_HEIGHT_PERCENT = "keyboard_height_percent"
         private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
+        private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"
         private const val KEY_CONFIG_VERSION = "config_version"

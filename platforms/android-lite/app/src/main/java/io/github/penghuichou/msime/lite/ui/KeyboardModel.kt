@@ -11,6 +11,12 @@ enum class KeyboardLayer {
     SYMBOLS_2,
 }
 
+enum class ShiftState {
+    OFF,
+    SHIFT_ONCE,
+    CAPS_LOCK,
+}
+
 enum class KeyActionType {
     CHAR,
     SHIFT,
@@ -53,7 +59,7 @@ object KeyboardModel {
 
     fun buildRows(
         layer: KeyboardLayer,
-        shifted: Boolean,
+        shiftState: ShiftState,
         spaceLabel: String,
         @DrawableRes enterIconRes: Int,
         enterLabel: String,
@@ -62,7 +68,7 @@ object KeyboardModel {
         return when (layer) {
             KeyboardLayer.ALPHA_ZH -> buildAlphaRows(
                 isEnglish = false,
-                shifted = shifted,
+                shiftState = shiftState,
                 spaceLabel = spaceLabel,
                 enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
@@ -71,7 +77,7 @@ object KeyboardModel {
 
             KeyboardLayer.ALPHA_EN -> buildAlphaRows(
                 isEnglish = true,
-                shifted = shifted,
+                shiftState = shiftState,
                 spaceLabel = spaceLabel,
                 enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
@@ -85,12 +91,13 @@ object KeyboardModel {
 
     private fun buildAlphaRows(
         isEnglish: Boolean,
-        shifted: Boolean,
+        shiftState: ShiftState,
         spaceLabel: String,
         @DrawableRes enterIconRes: Int,
         enterLabel: String,
         commaHint: String,
     ): List<List<KeySpec>> {
+        val shifted = shiftState != ShiftState.OFF
         val r1Letters = "qwertyuiop"
         val r1Digits = "1234567890"
         val row1 = r1Letters.indices.map { i ->
@@ -124,10 +131,15 @@ object KeyboardModel {
         } else {
             listOf("`", "“", "’", "：", "；", "！", "？")
         }
+        val shiftIcon = when (shiftState) {
+            ShiftState.OFF -> R.drawable.ic_key_shift
+            ShiftState.SHIFT_ONCE -> R.drawable.ic_key_shift_filled
+            ShiftState.CAPS_LOCK -> R.drawable.ic_key_capslock
+        }
         val row3 = buildList {
             add(
                 KeySpec(
-                    iconRes = if (shifted) R.drawable.ic_key_shift_filled else R.drawable.ic_key_shift,
+                    iconRes = shiftIcon,
                     action = KeyActionType.SHIFT,
                     weight = 1.5f,
                     style = KeyVisualStyle.FUNCTION,

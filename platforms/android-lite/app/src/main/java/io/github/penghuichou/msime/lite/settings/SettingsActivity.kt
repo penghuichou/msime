@@ -236,7 +236,7 @@ class SettingsActivity : AppCompatActivity() {
         )
 
         // Group 2: Preferences & Tactile feel
-        val prefSub = "莫奈取色 · 高度 ${prefs.keyboardHeightPercent}% · 下滑符号${if (prefs.swipeDownSymbolEnabled) "开" else "关"}"
+        val prefSub = "莫奈取色 · 高度 ${prefs.keyboardHeightPercent}% · 候选字号 ${prefs.candidateFontSizeSp}sp"
         val fbSub = buildString {
             append(if (prefs.hapticsEnabled) "震动 ${prefs.hapticsStrength}%" else "震动关")
             append(" · ")
@@ -433,6 +433,10 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildHairlineDivider())
             box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 64f, prefs.bottomPaddingExtraDp.toFloat(), 4f) { v ->
                 prefs.bottomPaddingExtraDp = v.toInt()
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSliderRow("候选栏字体大小 (sp)", 15f, 26f, prefs.candidateFontSizeSp.toFloat(), 1f) { v ->
+                prefs.candidateFontSizeSp = v.toInt()
             })
         })
     }

@@ -10,6 +10,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -47,6 +48,7 @@ import io.github.penghuichou.msime.lite.ui.KeyboardLayer
 import io.github.penghuichou.msime.lite.ui.KeyboardModel
 import io.github.penghuichou.msime.lite.ui.QuickMenuPanelView
 import io.github.penghuichou.msime.lite.ui.ResizeOverlayView
+import io.github.penghuichou.msime.lite.ui.ShiftState
 import io.github.penghuichou.msime.lite.voice.VoiceInputLauncher
 import java.util.concurrent.Executors
 
@@ -92,9 +94,15 @@ class MsimeLiteService : InputMethodService() {
     private var engineReady = false
     private var appliedConfigVersion = -1L
 
+    companion object {
+        private const val DOUBLE_TAP_SHIFT_MS = 400L
+    }
+
     private var currentLayer = KeyboardLayer.ALPHA_ZH
     private var lastAlphaLayer = KeyboardLayer.ALPHA_ZH
-    private var shifted = false
+    private var shiftState = ShiftState.OFF
+    private var lastShiftTapTimeMs = 0L
+    private var hadComposingInEditor = false
     private var activeOverlay = ActiveOverlay.NONE
     private var currentState = EngineState()
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
@@ -168,6 +176,7 @@ class MsimeLiteService : InputMethodService() {
 
         val topBar = CandidateBarView(this).apply {
             applyPalette(palette)
+            setCandidateFontSizeSp(prefs.candidateFontSizeSp)
             if (!engineReady) {
                 setStatusMessage("准备词库...")
             }
@@ -261,8 +270,9 @@ class MsimeLiteService : InputMethodService() {
             applyPalette(palette)
             listener = object : EmojiPanelView.Listener {
                 override fun onEmojiSelected(emoji: String) {
-                    commitPendingBeforeAction()
-                    currentInputConnection?.commitText(emoji, 1)
+                    commitPendingAndThen {
+                        currentInputConnection?.commitText(emoji, 1)
+                    }
                 }
 
                 override fun onEmojiBackspace() {
@@ -280,8 +290,9 @@ class MsimeLiteService : InputMethodService() {
             applyPalette(palette)
             listener = object : ClipboardPanelView.Listener {
                 override fun onPasteText(text: String) {
-                    commitPendingBeforeAction()
-                    currentInputConnection?.commitText(text, 1)
+                    commitPendingAndThen {
+                        currentInputConnection?.commitText(text, 1)
+                    }
                     setOverlay(ActiveOverlay.NONE)
                 }
 
@@ -312,7 +323,7 @@ class MsimeLiteService : InputMethodService() {
                             runEngine { NativeEngine.setDedicatedEnglish(false) }
                         }
                     }
-                    shifted = false
+                    shiftState = ShiftState.OFF
                     refreshKeyboardRows()
                     setOverlay(ActiveOverlay.NONE)
                 }
@@ -463,6 +474,7 @@ class MsimeLiteService : InputMethodService() {
         applyLatestPalette()
         applyRootBottomPadding()
         syncFixedBodyHeight()
+        candidateBar?.setCandidateFontSizeSp(prefs.candidateFontSizeSp)
 
         val inputType = info?.inputType ?: 0
         val variation = inputType and InputType.TYPE_MASK_VARIATION
@@ -483,7 +495,8 @@ class MsimeLiteService : InputMethodService() {
         currentImeAction = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
         currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
-        shifted = false
+        shiftState = ShiftState.OFF
+        hadComposingInEditor = false
         setOverlay(ActiveOverlay.NONE)
 
         syncConfigIfChanged()
@@ -506,6 +519,8 @@ class MsimeLiteService : InputMethodService() {
             }
         }
         currentState = EngineState()
+        hadComposingInEditor = false
+        shiftState = ShiftState.OFF
         candidateBar?.updateCandidates("", emptyList())
     }
 
@@ -581,13 +596,18 @@ class MsimeLiteService : InputMethodService() {
         val ic = currentInputConnection
         if (!resp.commit.isNullOrEmpty() && ic != null) {
             ic.commitText(resp.commit, 1)
+            hadComposingInEditor = false
         }
         currentState = resp.state
         if (ic != null) {
             if (currentState.composing) {
                 ic.setComposingText(currentState.preedit.ifEmpty { currentState.editingText }, 1)
-            } else {
+                hadComposingInEditor = true
+            } else if (hadComposingInEditor) {
+                // Erase the editor's active composing span instead of committing stale preedit (e.g. after Backspace/Cancel)
+                ic.setComposingText("", 1)
                 ic.finishComposingText()
+                hadComposingInEditor = false
             }
         }
         candidateBar?.updateCandidates(currentState.preedit, currentState.candidates)
@@ -605,7 +625,7 @@ class MsimeLiteService : InputMethodService() {
         val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
         currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
-        shifted = false
+        shiftState = ShiftState.OFF
         if (engineReady) {
             runEngine { NativeEngine.setDedicatedEnglish(nextEn) }
         }
@@ -616,23 +636,38 @@ class MsimeLiteService : InputMethodService() {
         when (key.action) {
             KeyActionType.CHAR -> {
                 val ch = key.primaryChar
-                if (passwordField || !engineReady || currentLayer == KeyboardLayer.ALPHA_EN) {
-                    if (passwordField || !engineReady) {
-                        currentInputConnection?.commitText(ch.toString(), 1)
-                    } else {
-                        runEngine { NativeEngine.inputChar(ch, false) }
+                if (shiftState != ShiftState.OFF) {
+                    val upper = ch.uppercaseChar().toString()
+                    if (shiftState == ShiftState.SHIFT_ONCE) {
+                        shiftState = ShiftState.OFF
+                        refreshKeyboardRows()
                     }
+                    commitPendingAndThen {
+                        currentInputConnection?.commitText(upper, 1)
+                    }
+                } else if (passwordField || !engineReady) {
+                    currentInputConnection?.commitText(ch.toString(), 1)
                 } else {
-                    runEngine { NativeEngine.inputChar(ch, shifted) }
-                }
-                if (shifted) {
-                    shifted = false
-                    refreshKeyboardRows()
+                    runEngine { NativeEngine.inputChar(ch.lowercaseChar(), false) }
                 }
             }
 
             KeyActionType.SHIFT -> {
-                shifted = !shifted
+                val now = SystemClock.uptimeMillis()
+                shiftState = when (shiftState) {
+                    ShiftState.OFF -> {
+                        lastShiftTapTimeMs = now
+                        ShiftState.SHIFT_ONCE
+                    }
+                    ShiftState.SHIFT_ONCE -> {
+                        if (now - lastShiftTapTimeMs <= DOUBLE_TAP_SHIFT_MS) {
+                            ShiftState.CAPS_LOCK
+                        } else {
+                            ShiftState.OFF
+                        }
+                    }
+                    ShiftState.CAPS_LOCK -> ShiftState.OFF
+                }
                 refreshKeyboardRows()
             }
 
@@ -696,8 +731,9 @@ class MsimeLiteService : InputMethodService() {
 
             KeyActionType.LITERAL -> {
                 val text = key.longPressText.ifEmpty { key.label }
-                commitPendingBeforeAction()
-                currentInputConnection?.commitText(text, 1)
+                commitPendingAndThen {
+                    currentInputConnection?.commitText(text, 1)
+                }
             }
         }
     }
@@ -727,8 +763,9 @@ class MsimeLiteService : InputMethodService() {
         }
         val text = key.longPressText
         if (text.isNotEmpty()) {
-            commitPendingBeforeAction()
-            currentInputConnection?.commitText(text, 1)
+            commitPendingAndThen {
+                currentInputConnection?.commitText(text, 1)
+            }
         }
     }
 
@@ -778,6 +815,20 @@ class MsimeLiteService : InputMethodService() {
     private fun commitPendingBeforeAction() {
         if (engineReady && currentState.composing) {
             runEngine { NativeEngine.finishComposition() }
+        }
+    }
+
+    private fun commitPendingAndThen(afterCommit: () -> Unit) {
+        if (engineReady && currentState.composing) {
+            engineExecutor.execute {
+                val resp = runCatching { NativeEngine.finishComposition() }.getOrNull()
+                mainHandler.post {
+                    if (resp != null) applyEngineResponse(resp)
+                    afterCommit()
+                }
+            }
+        } else {
+            afterCommit()
         }
     }
 
@@ -831,7 +882,7 @@ class MsimeLiteService : InputMethodService() {
             val cell = TextView(this).apply {
                 text = if (item.annotation.isNotEmpty()) "${item.word} ${item.annotation}" else item.word
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, (prefs.candidateFontSizeSp - 2).coerceAtLeast(14).toFloat())
                 setTextColor(palette.candidateText)
                 setPadding((8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt())
                 background = GradientDrawable().apply {
@@ -882,7 +933,7 @@ class MsimeLiteService : InputMethodService() {
         kb.setRows(
             KeyboardModel.buildRows(
                 layer = currentLayer,
-                shifted = shifted,
+                shiftState = shiftState,
                 spaceLabel = spaceLabel,
                 enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
