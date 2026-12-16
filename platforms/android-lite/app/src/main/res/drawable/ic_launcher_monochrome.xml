@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Pixel Material You Themed Icon monochrome silhouette (evenOdd cutouts) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M28,36 C28,32.69 30.69,30 34,30 L74,30 C77.31,30 80,32.69 80,36 L80,72 C80,75.31 77.31,78 74,78 L34,78 C30.69,78 28,75.31 28,72 Z M33,38 L42,38 L42,46 L33,46 Z M44,38 L53,38 L53,46 L44,46 Z M55,38 L64,38 L64,46 L55,46 Z M66,38 L75,38 L75,46 L66,46 Z M35,50 L46,50 L46,59 L35,59 Z M48.5,50 L59.5,50 L59.5,59 L48.5,59 Z M62,50 L73,50 L73,59 L62,59 Z M37,63 L59,63 C61.2,63 63,64.8 63,67 C63,69.2 61.2,71 59,71 L37,71 C34.8,71 33,69.2 33,67 C33,64.8 34.8,63 37,63 Z M71,63 A4,4 0 1,0 71,71 A4,4 0 1,0 71,63 Z" />
+</vector>
