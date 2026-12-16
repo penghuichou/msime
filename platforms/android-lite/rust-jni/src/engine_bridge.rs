@@ -241,7 +241,7 @@ impl EngineManager {
                 let ann = if show_helpcode_hint {
                     snap.candidate_annotations
                         .get(idx)
-                        .cloned()
+                        .map(|s| s.to_ascii_lowercase())
                         .unwrap_or_default()
                 } else {
                     String::new()

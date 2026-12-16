@@ -427,11 +427,11 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.keyPopupEnabled = it
             })
             box.addView(buildHairlineDivider())
-            box.addView(buildSliderRow("键盘高度比例 (%)", 85f, 125f, prefs.keyboardHeightPercent.toFloat()) { v ->
+            box.addView(buildSliderRow("键盘高度比例 (%)", 80f, 130f, prefs.keyboardHeightPercent.toFloat()) { v ->
                 prefs.keyboardHeightPercent = v.toInt()
             })
             box.addView(buildHairlineDivider())
-            box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 48f, prefs.bottomPaddingExtraDp.toFloat(), 4f) { v ->
+            box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 64f, prefs.bottomPaddingExtraDp.toFloat(), 4f) { v ->
                 prefs.bottomPaddingExtraDp = v.toInt()
             })
         })

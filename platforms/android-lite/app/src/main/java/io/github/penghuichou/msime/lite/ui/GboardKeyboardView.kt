@@ -59,17 +59,19 @@ class GboardKeyboardView(
     private var laidOutKeys: List<LaidOutKey> = emptyList()
 
     private val keyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         textAlign = Paint.Align.CENTER
+        isLinearText = true
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
-    private val fnLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val fnLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         textAlign = Paint.Align.CENTER
+        isLinearText = true
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         textAlign = Paint.Align.RIGHT
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -127,7 +129,7 @@ class GboardKeyboardView(
     }
 
     fun computeKeyboardHeightPx(): Int {
-        val baseHeightDp = 252f * (prefs.keyboardHeightPercent / 100f)
+        val baseHeightDp = 234f * (prefs.keyboardHeightPercent / 100f)
         return (baseHeightDp * density).toInt()
     }
 
@@ -162,11 +164,11 @@ class GboardKeyboardView(
             laidOutKeys = emptyList()
             return
         }
-        val padH = 3.5f * density
-        val padTop = 6f * density
-        val padBottom = 6f * density
-        val keyGapH = 5.5f * density
-        val rowGapV = 10f * density
+        val padH = 3f * density
+        val padTop = 5f * density
+        val padBottom = 5f * density
+        val keyGapH = 4.8f * density
+        val rowGapV = 10.5f * density
 
         val availW = w - padH * 2f
         val availH = h - padTop - padBottom
@@ -215,11 +217,11 @@ class GboardKeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val normalRadius = 8.5f * density
+        val normalRadius = 7.5f * density
 
-        labelPaint.textSize = sp(22.5f)
+        labelPaint.textSize = sp(24.5f)
         fnLabelPaint.textSize = sp(14.5f)
-        hintPaint.textSize = sp(10f)
+        hintPaint.textSize = sp(10.5f)
 
         for (item in laidOutKeys) {
             val isPressed = item === pressedKey
@@ -241,8 +243,8 @@ class GboardKeyboardView(
                 hintPaint.color = if (isPressed && swipeDownArmed) palette.candidateFirstText else palette.keyHintText
                 canvas.drawText(
                     spec.hint,
-                    item.drawRect.right - 4.5f * density,
-                    item.drawRect.top + 12f * density,
+                    item.drawRect.right - 4f * density,
+                    item.drawRect.top + 11.5f * density,
                     hintPaint
                 )
             }
@@ -269,10 +271,13 @@ class GboardKeyboardView(
                     drawable.draw(canvas)
                 }
             } else if (spec.label.isNotEmpty()) {
-                val paint = if (spec.label.length > 1 || spec.style != KeyVisualStyle.NORMAL) fnLabelPaint else labelPaint
+                val isSingleLetter = spec.label.length == 1 && spec.style == KeyVisualStyle.NORMAL
+                val paint = if (!isSingleLetter) fnLabelPaint else labelPaint
                 paint.color = fgColor
                 val fm = paint.fontMetrics
-                val baseline = item.drawRect.centerY() - (fm.ascent + fm.descent) / 2f
+                // Slight 1dp downward optical centering for single letters with top-right corner hints (matches Gboard)
+                val yBias = if (isSingleLetter && spec.hint.isNotEmpty()) 1.2f * density else 0f
+                val baseline = item.drawRect.centerY() - (fm.ascent + fm.descent) / 2f + yBias
                 canvas.drawText(spec.label, item.drawRect.centerX(), baseline, paint)
             }
         }

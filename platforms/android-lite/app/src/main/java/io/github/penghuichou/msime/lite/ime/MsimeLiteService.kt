@@ -46,6 +46,7 @@ import io.github.penghuichou.msime.lite.ui.KeySpec
 import io.github.penghuichou.msime.lite.ui.KeyboardLayer
 import io.github.penghuichou.msime.lite.ui.KeyboardModel
 import io.github.penghuichou.msime.lite.ui.QuickMenuPanelView
+import io.github.penghuichou.msime.lite.ui.ResizeOverlayView
 import io.github.penghuichou.msime.lite.voice.VoiceInputLauncher
 import java.util.concurrent.Executors
 
@@ -64,6 +65,7 @@ class MsimeLiteService : InputMethodService() {
         CLIPBOARD,
         QUICK_MENU,
         EXPANDED_CANDIDATES,
+        RESIZE,
     }
 
     private lateinit var prefs: LitePrefs
@@ -71,6 +73,7 @@ class MsimeLiteService : InputMethodService() {
     private lateinit var palette: MonetPalette
     private var clipboardManager: ClipboardManager? = null
 
+    private var imeContainer: FrameLayout? = null
     private var rootLayout: LinearLayout? = null
     private var candidateBar: CandidateBarView? = null
     private var bodyFrame: FrameLayout? = null
@@ -78,6 +81,7 @@ class MsimeLiteService : InputMethodService() {
     private var emojiPanel: EmojiPanelView? = null
     private var clipboardPanel: ClipboardPanelView? = null
     private var quickMenuPanel: QuickMenuPanelView? = null
+    private var resizeOverlay: ResizeOverlayView? = null
     private var expandedDrawer: ScrollView? = null
     private var expandedGrid: GridLayout? = null
 
@@ -141,13 +145,17 @@ class MsimeLiteService : InputMethodService() {
 
         configureEdgeToEdgeWindow()
 
+        val outerContainer = FrameLayout(this).apply {
+            setBackgroundColor(palette.keyboardBg)
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.keyboardBg)
         }
 
         // Edge-to-Edge bottom clearance: lift keyboard cleanly above Pixel's ⌄ / 🌐 bar
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(outerContainer) { _, insets ->
             val nav = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
             )
@@ -339,7 +347,38 @@ class MsimeLiteService : InputMethodService() {
                     refreshKeyboardRows()
                 }
 
+                override fun onStartResize() {
+                    setOverlay(ActiveOverlay.RESIZE)
+                }
+
                 override fun onCloseQuickMenu() {
+                    setOverlay(ActiveOverlay.NONE)
+                }
+            }
+        }
+
+        val resize = ResizeOverlayView(this, prefs, feedback).apply {
+            visibility = View.GONE
+            applyPalette(palette)
+            listener = object : ResizeOverlayView.Listener {
+                override fun onHeightPercentChanged(percent: Int) {
+                    syncFixedBodyHeight()
+                    keyboardView?.requestLayout()
+                }
+
+                override fun onBottomPaddingChanged(extraDp: Int) {
+                    applyRootBottomPadding()
+                }
+
+                override fun onResetResize() {
+                    prefs.keyboardHeightPercent = 100
+                    prefs.bottomPaddingExtraDp = 32
+                    syncFixedBodyHeight()
+                    applyRootBottomPadding()
+                    keyboardView?.requestLayout()
+                }
+
+                override fun onFinishResize() {
                     setOverlay(ActiveOverlay.NONE)
                 }
             }
@@ -369,6 +408,10 @@ class MsimeLiteService : InputMethodService() {
         root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, fixedBodyHeight))
 
+        outerContainer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        outerContainer.addView(resize, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        imeContainer = outerContainer
         rootLayout = root
         candidateBar = topBar
         bodyFrame = frame
@@ -376,22 +419,22 @@ class MsimeLiteService : InputMethodService() {
         emojiPanel = emoji
         clipboardPanel = clipboard
         quickMenuPanel = quickMenu
+        resizeOverlay = resize
         expandedDrawer = drawer
         expandedGrid = grid
 
         applyRootBottomPadding()
         refreshKeyboardRows()
-        ViewCompat.requestApplyInsets(root)
-        return root
+        ViewCompat.requestApplyInsets(outerContainer)
+        return outerContainer
     }
 
     private fun applyRootBottomPadding() {
-        val root = rootLayout ?: return
+        val container = imeContainer ?: return
         val density = resources.displayMetrics.density
         val extraPx = (prefs.bottomPaddingExtraDp * density).toInt()
-        val minClearancePx = (44 * density).toInt()
-        val bottomPad = maxOf(lastNavInsetBottom + extraPx, minClearancePx)
-        root.setPadding(lastNavInsetLeft, 0, lastNavInsetRight, bottomPad)
+        val bottomPad = lastNavInsetBottom + extraPx
+        container.setPadding(lastNavInsetLeft, 0, lastNavInsetRight, bottomPad)
     }
 
     private fun syncFixedBodyHeight() {
@@ -451,7 +494,7 @@ class MsimeLiteService : InputMethodService() {
             }
         }
         refreshKeyboardRows()
-        rootLayout?.let { ViewCompat.requestApplyInsets(it) }
+        imeContainer?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -474,12 +517,14 @@ class MsimeLiteService : InputMethodService() {
     private fun applyLatestPalette() {
         palette = MonetPalette.resolve(this)
         configureEdgeToEdgeWindow()
+        imeContainer?.setBackgroundColor(palette.keyboardBg)
         rootLayout?.setBackgroundColor(palette.keyboardBg)
         candidateBar?.applyPalette(palette)
         keyboardView?.applyPalette(palette)
         emojiPanel?.applyPalette(palette)
         clipboardPanel?.applyPalette(palette)
         quickMenuPanel?.applyPalette(palette)
+        resizeOverlay?.applyPalette(palette)
         expandedDrawer?.setBackgroundColor(palette.keyboardBg)
     }
 
@@ -759,10 +804,12 @@ class MsimeLiteService : InputMethodService() {
             target
         }
 
-        keyboardView?.visibility = if (activeOverlay == ActiveOverlay.NONE) View.VISIBLE else View.INVISIBLE
+        val showKeyboardBehind = activeOverlay == ActiveOverlay.NONE || activeOverlay == ActiveOverlay.RESIZE
+        keyboardView?.visibility = if (showKeyboardBehind) View.VISIBLE else View.INVISIBLE
         emojiPanel?.visibility = if (activeOverlay == ActiveOverlay.EMOJI) View.VISIBLE else View.GONE
         clipboardPanel?.visibility = if (activeOverlay == ActiveOverlay.CLIPBOARD) View.VISIBLE else View.GONE
         quickMenuPanel?.visibility = if (activeOverlay == ActiveOverlay.QUICK_MENU) View.VISIBLE else View.GONE
+        resizeOverlay?.visibility = if (activeOverlay == ActiveOverlay.RESIZE) View.VISIBLE else View.GONE
         expandedDrawer?.visibility = if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) View.VISIBLE else View.GONE
         candidateBar?.setExpanded(activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES)
 
@@ -770,6 +817,7 @@ class MsimeLiteService : InputMethodService() {
             ActiveOverlay.EMOJI -> emojiPanel?.refreshRecent()
             ActiveOverlay.CLIPBOARD -> clipboardPanel?.refresh()
             ActiveOverlay.QUICK_MENU -> quickMenuPanel?.refresh(currentLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.RESIZE -> resizeOverlay?.refreshInfo()
             ActiveOverlay.EXPANDED_CANDIDATES -> populateExpandedDrawer(currentState.candidates)
             ActiveOverlay.NONE -> {}
         }

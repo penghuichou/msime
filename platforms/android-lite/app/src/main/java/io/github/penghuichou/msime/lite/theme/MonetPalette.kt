@@ -120,26 +120,48 @@ data class MonetPalette(
             )
 
             // Pixel Gboard dark & light tonal hierarchy:
-            // Dark mode uses calm tonal Monet surfaces (avoiding glaring bright Enter pill).
-            val kbBg = if (isDark) surfaceContainerLow else surfaceContainer
-            val keyNormal = if (isDark) surfaceHigh else surfaceLowest
+            // Crisp separation between deep Monet canvas and elevated keycaps + high-clarity key text.
+            val kbBg = if (isDark) {
+                ColorUtils.blendARGB(surfaceLowest, surfaceContainerLow, 0.55f)
+            } else {
+                surfaceContainer
+            }
+            val keyNormal = if (isDark) {
+                ColorUtils.blendARGB(surfaceHigh, surfaceHighest, 0.42f)
+            } else {
+                surfaceLowest
+            }
             val keyNormalPressed = if (isDark) {
-                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.16f)
+                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.20f)
             } else {
                 ColorUtils.blendARGB(surfaceLowest, primary, 0.14f)
             }
             val keyFn = if (isDark) {
-                ColorUtils.blendARGB(surfaceHighest, secondaryContainer, 0.35f)
+                ColorUtils.blendARGB(surfaceContainer, secondaryContainer, 0.42f)
             } else {
                 secondaryContainer
             }
             val keyFnPressed = ColorUtils.blendARGB(keyFn, onSurface, 0.18f)
 
-            val keyPill = if (isDark) secondaryContainer else secondaryContainer
+            val keyPill = if (isDark) {
+                ColorUtils.blendARGB(surfaceHighest, secondaryContainer, 0.48f)
+            } else {
+                secondaryContainer
+            }
             val keyPillPressed = ColorUtils.blendARGB(keyPill, onSecondaryContainer, 0.18f)
 
-            val keyEnter = if (isDark) primaryContainer else primaryContainer
+            val keyEnter = if (isDark) {
+                ColorUtils.blendARGB(surfaceHighest, primaryContainer, 0.55f)
+            } else {
+                primaryContainer
+            }
             val keyEnterPressed = ColorUtils.blendARGB(keyEnter, onPrimaryContainer, 0.20f)
+
+            val crispKeyText = if (isDark) {
+                ColorUtils.blendARGB(onSurface, Color.WHITE, 0.35f)
+            } else {
+                onSurface
+            }
 
             return MonetPalette(
                 isDark = isDark,
@@ -150,12 +172,12 @@ data class MonetPalette(
                 keyFnPressedBg = keyFnPressed,
                 keyPillBg = keyPill,
                 keyPillPressedBg = keyPillPressed,
-                keyPillFg = onSecondaryContainer,
+                keyPillFg = crispKeyText,
                 keyEnterBg = keyEnter,
                 keyEnterPressedBg = keyEnterPressed,
-                keyEnterFg = onPrimaryContainer,
-                keyText = onSurface,
-                keyHintText = ColorUtils.setAlphaComponent(onSurfaceVariant, 180),
+                keyEnterFg = if (isDark) crispKeyText else onPrimaryContainer,
+                keyText = crispKeyText,
+                keyHintText = ColorUtils.setAlphaComponent(onSurfaceVariant, 205),
                 toolbarIcon = onSurfaceVariant,
                 candidateText = onSurface,
                 candidateFirstText = primary,

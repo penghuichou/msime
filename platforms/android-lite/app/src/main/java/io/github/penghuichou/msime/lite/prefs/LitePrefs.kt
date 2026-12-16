@@ -126,15 +126,15 @@ class LitePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SWIPE_DOWN_SYMBOL, true)
         set(value) = prefs.edit().putBoolean(KEY_SWIPE_DOWN_SYMBOL, value).apply()
 
-    /** Percentage of default Gboard height (252dp): 85..125 */
+    /** Percentage of default Gboard height (234dp): 80..130 */
     var keyboardHeightPercent: Int
-        get() = prefs.getInt(KEY_KEYBOARD_HEIGHT_PERCENT, 100).coerceIn(85, 125)
-        set(value) = prefs.edit().putInt(KEY_KEYBOARD_HEIGHT_PERCENT, value.coerceIn(85, 125)).apply()
+        get() = prefs.getInt(KEY_KEYBOARD_HEIGHT_PERCENT, 100).coerceIn(80, 130)
+        set(value) = prefs.edit().putInt(KEY_KEYBOARD_HEIGHT_PERCENT, value.coerceIn(80, 130)).apply()
 
-    /** Extra bottom lift in dp above system gesture bar (0..48dp, default 20dp to match Gboard) */
+    /** Extra bottom lift in dp above system gesture bar (0..64dp, default 32dp to match Pixel Gboard) */
     var bottomPaddingExtraDp: Int
-        get() = prefs.getInt(KEY_BOTTOM_PADDING_EXTRA_DP, 20).coerceIn(0, 48)
-        set(value) = prefs.edit().putInt(KEY_BOTTOM_PADDING_EXTRA_DP, value.coerceIn(0, 48)).apply()
+        get() = prefs.getInt(KEY_BOTTOM_PADDING_EXTRA_DP, 32).coerceIn(0, 64)
+        set(value) = prefs.edit().putInt(KEY_BOTTOM_PADDING_EXTRA_DP, value.coerceIn(0, 64)).apply()
 
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS

@@ -16,9 +16,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.3.0，Release 将自动附加构建号）'
+        description: 'APK 基础版本号（如 0.4.0，Release 将自动附加构建号）'
         required: false
-        default: '0.3.0'
+        default: '0.4.0'
         type: string
 
 permissions:
@@ -191,7 +191,7 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.3.0' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.4.0' }}
           RUN_NUM: ${{ github.run_number }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}

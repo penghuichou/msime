@@ -30,6 +30,7 @@ class QuickMenuPanelView(
         fun onSelectHelpcodeSchema(schema: String)
         fun onToggleDirectHelpcode()
         fun onToggleCommaNarrowing()
+        fun onStartResize()
         fun onCloseQuickMenu()
     }
 
@@ -78,10 +79,14 @@ class QuickMenuPanelView(
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.keyText)
         }
+        val resizeBtn = createPill("调整大小", false) {
+            listener?.onStartResize()
+        }
         val closeBtn = createPill("返回", true) {
             listener?.onCloseQuickMenu()
         }
         header.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(resizeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
         header.addView(closeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
         container.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(10)
