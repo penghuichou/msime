@@ -11,11 +11,28 @@ android {
         applicationId = "io.github.penghuichou.msime.lite"
         minSdk = 28
         targetSdk = 35
-        versionCode = (findProperty("msimeLiteVersionCode") as String?)?.toIntOrNull() ?: 1
+        versionCode = (findProperty("msimeLiteVersionCode") as String?)?.toIntOrNull() ?: 2
         versionName = (findProperty("msimeLiteVersionName") as String?) ?: "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    val keystorePath = System.getenv("MSIME_LITE_KEYSTORE_FILE")?.trim().orEmpty()
+    val keystorePass = System.getenv("MSIME_LITE_KEYSTORE_PASSWORD")?.trim().orEmpty()
+    val keyAliasName = System.getenv("MSIME_LITE_KEY_ALIAS")?.trim().orEmpty().ifEmpty { "msime-lite" }
+    val keyPass = System.getenv("MSIME_LITE_KEY_PASSWORD")?.trim().orEmpty().ifEmpty { keystorePass }
+    val hasReleaseKeystore = keystorePath.isNotEmpty() && keystorePass.isNotEmpty() && file(keystorePath).isFile
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePass
+                keyAlias = keyAliasName
+                keyPassword = keyPass
+            }
         }
     }
 
@@ -27,8 +44,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key if no release keystore env is provided (for easy personal sideloading in CI)
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

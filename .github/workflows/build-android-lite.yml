@@ -16,13 +16,13 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 版本号（如 0.2.0）'
+        description: 'APK 基础版本号（如 0.2.0，Release 将自动附加构建号）'
         required: false
         default: '0.2.0'
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-msime-lite-${{ github.ref }}
@@ -64,6 +64,12 @@ jobs:
           key: msime-lite-cargo-${{ runner.os }}-${{ hashFiles('platforms/android-lite/rust-jni/Cargo.toml', 'crates/engine/Cargo.toml') }}
           restore-keys: |
             msime-lite-cargo-${{ runner.os }}-
+
+      - name: Cache fallback debug keystore (for consistent signing when no release secret is set)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: msime-lite-debug-keystore-v1
 
       - name: Locate Android NDK
         id: ndk
@@ -179,28 +185,71 @@ jobs:
           fi
 
       - name: Build MSIME Lite Release APK
+        id: build
         env:
-          VERSION_NAME: ${{ inputs.version_name || '0.2.0' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.2.0' }}
+          RUN_NUM: ${{ github.run_number }}
+          KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
+          MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
+          MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}
+          MSIME_LITE_KEY_PASSWORD: ${{ secrets.MSIME_LITE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          FULL_VERSION="${BASE_VERSION}.${RUN_NUM}"
+          TAG_NAME="v${FULL_VERSION}"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$MSIME_LITE_KEYSTORE_PASSWORD" ]; then
+            export MSIME_LITE_KEYSTORE_FILE="$RUNNER_TEMP/msime-lite-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$MSIME_LITE_KEYSTORE_FILE"
+            trap 'rm -f "$MSIME_LITE_KEYSTORE_FILE"' EXIT
+            echo "Signing with configured release keystore secret."
+          else
+            echo "No release keystore secret configured; using cached debug keystore."
+          fi
+
           gradle -p platforms/android-lite \
-            -PmsimeLiteVersionName="$VERSION_NAME" \
-            -PmsimeLiteVersionCode="${{ github.run_number }}" \
+            -PmsimeLiteVersionName="$FULL_VERSION" \
+            -PmsimeLiteVersionCode="$RUN_NUM" \
             assembleRelease \
             --no-daemon --stacktrace
 
           APK_SRC="platforms/android-lite/app/build/outputs/apk/release/app-release.apk"
           mkdir -p dist-lite
-          APK_DST="dist-lite/msime-lite-${VERSION_NAME}-arm64-v8a.apk"
+          APK_NAME="msime-lite-${TAG_NAME}-arm64-v8a.apk"
+          APK_DST="dist-lite/${APK_NAME}"
           cp "$APK_SRC" "$APK_DST"
+
           SIZE_MB=$(du -m "$APK_DST" | cut -f1)
+          echo "full_version=$FULL_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$APK_DST" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+
           echo "### MSIME Lite APK 构建成功" >> "$GITHUB_STEP_SUMMARY"
-          echo "- 文件名：\`msime-lite-${VERSION_NAME}-arm64-v8a.apk\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release Tag：\`${TAG_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 文件名：\`${APK_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 体积：约 **${SIZE_MB} MB**" >> "$GITHUB_STEP_SUMMARY"
-          echo "- ABI：\`arm64-v8a\`（Android 9+，Android 12+ 支持莫奈取色）" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release (for Obtainium auto-updates)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.build.outputs.tag_name }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          NOTES="MSIME Lite 自动构建发布（commit \`${GITHUB_SHA::7}\`）。支持 Obtainium 直接追踪更新安装。"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG_NAME" "$APK_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "MSIME Lite $TAG_NAME" \
+              --notes "$NOTES"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: msime-lite-apk-${{ inputs.version_name || '0.2.0' }}
+          name: msime-lite-apk-${{ steps.build.outputs.tag_name }}
           path: dist-lite/*.apk
           retention-days: 30
