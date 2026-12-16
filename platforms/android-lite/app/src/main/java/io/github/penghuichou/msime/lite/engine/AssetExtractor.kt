@@ -3,20 +3,25 @@ package io.github.penghuichou.msime.lite.engine
 import android.content.Context
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 /**
- * Unpacks bundled dictionary and helpcode assets into app-internal storage once per asset stamp.
+ * Unpacks bundled dictionary and helpcode assets into app-internal storage once per app version,
+ * and derives a deterministic dictionary generation contentId from msime-dictionary-manifest.json
+ * so upstream dictionary updates automatically migrate while preserving msime_user.db learning data.
  */
 object AssetExtractor {
     private const val ASSET_DICT_ROOT = "msime-data"
     private const val ASSET_HELPCODE_ROOT = "helpcodes"
     private const val STAMP_FILE = ".msime_lite_stamp"
-    const val CONTENT_ID = "dict-v2_1_2"
+    private const val MANIFEST_FILE = "msime-dictionary-manifest.json"
+    private const val FALLBACK_CONTENT_ID = "dict-v2_1_2"
 
     data class RuntimeDirs(
         val resourcesDir: File,
         val userDataDir: File,
         val cacheDir: File,
+        val contentId: String,
     )
 
     fun ensureExtracted(context: Context): RuntimeDirs {
@@ -26,7 +31,7 @@ object AssetExtractor {
         val cacheDir = File(context.cacheDir, "msime-lite-cache")
 
         val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        val expectedStamp = "${pkgInfo.longVersionCode}_${CONTENT_ID}"
+        val expectedStamp = "v_${pkgInfo.longVersionCode}"
         val stampFile = File(resourcesDir, STAMP_FILE)
 
         val needsExtract = !stampFile.isFile ||
@@ -47,7 +52,17 @@ object AssetExtractor {
         File(userDataDir, "helpcodes/custom").mkdirs()
         cacheDir.mkdirs()
 
-        return RuntimeDirs(resourcesDir, userDataDir, cacheDir)
+        val contentId = computeContentId(File(resourcesDir, MANIFEST_FILE))
+        return RuntimeDirs(resourcesDir, userDataDir, cacheDir, contentId)
+    }
+
+    private fun computeContentId(manifestFile: File): String {
+        return runCatching {
+            if (!manifestFile.isFile) return FALLBACK_CONTENT_ID
+            val digest = MessageDigest.getInstance("SHA-256").digest(manifestFile.readBytes())
+            val hex = digest.take(6).joinToString("") { "%02x".format(it) }
+            "dict-$hex"
+        }.getOrDefault(FALLBACK_CONTENT_ID)
     }
 
     private fun extractAssetFolder(context: Context, assetPath: String, destDir: File) {

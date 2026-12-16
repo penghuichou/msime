@@ -1,0 +1,222 @@
+name: Sync Upstream Dictionary & Auto Release
+
+on:
+  schedule:
+    # 每周一北京时间 04:00 (UTC 周日 20:00) 自动检查水杉上游词库更新
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-msime-lite-dict
+  cancel-in-progress: false
+
+jobs:
+  sync-dict:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      updated: ${{ steps.commit.outputs.updated }}
+      target_sha: ${{ steps.commit.outputs.target_sha }}
+      summary_note: ${{ steps.check.outputs.summary_note }}
+    steps:
+      - name: Checkout feat/gboard-monet
+        uses: actions/checkout@v4
+        with:
+          ref: feat/gboard-monet
+
+      - name: Check upstream dictionary lockfile & helpcode tables
+        id: check
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, urllib.request
+
+          UPSTREAM_BASE = "https://raw.githubusercontent.com/metasequoiaime/msime/main"
+          WANTED_ARTIFACTS = {
+              "msime-pinyin.db",
+              "msime-english.db",
+              "msime-scowl_Copyright.txt",
+              "msime-bigram.bin",
+              "msime-trigram.bin",
+              "msime-dictionary-manifest.json",
+          }
+          HELPCODE_FILES = [
+              "resources/helpcodes/xiaohe_helpcode.txt",
+              "resources/helpcodes/zrm_helpcode_big_unique.txt",
+          ]
+
+          def fetch_bytes(rel_path: str) -> bytes:
+              url = f"{UPSTREAM_BASE}/{rel_path}"
+              req = urllib.request.Request(url, headers={"User-Agent": "msime-lite-dict-sync"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return resp.read()
+
+          def sha256_bytes(data: bytes) -> str:
+              return hashlib.sha256(data).hexdigest()
+
+          local_lock_path = pathlib.Path("resources/desktop-dictionary.lock.json")
+          local_lock = json.loads(local_lock_path.read_text(encoding="utf-8"))
+          upstream_lock_bytes = fetch_bytes("resources/desktop-dictionary.lock.json")
+          upstream_lock = json.loads(upstream_lock_bytes.decode("utf-8"))
+
+          local_map = {a["name"]: a for a in local_lock.get("artifacts", []) if a["name"] in WANTED_ARTIFACTS}
+          upstream_map = {a["name"]: a for a in upstream_lock.get("artifacts", []) if a["name"] in WANTED_ARTIFACTS}
+
+          missing = WANTED_ARTIFACTS - set(upstream_map.keys())
+          if missing:
+              raise SystemExit(f"Upstream lockfile missing required artifacts: {sorted(missing)}")
+
+          dict_changed = any(
+              local_map.get(name, {}).get("sha256") != upstream_map[name].get("sha256")
+              for name in WANTED_ARTIFACTS
+          )
+
+          changed_helpcodes = []
+          staged_dir = pathlib.Path("/tmp/msime-upstream-stage")
+          staged_dir.mkdir(parents=True, exist_ok=True)
+          (staged_dir / "helpcodes").mkdir(parents=True, exist_ok=True)
+
+          for rel in HELPCODE_FILES:
+              local_p = pathlib.Path(rel)
+              try:
+                  up_bytes = fetch_bytes(rel)
+              except Exception as exc:
+                  print(f"Skipping optional helpcode fetch for {rel}: {exc}")
+                  continue
+              if len(up_bytes) > 1024 and (not local_p.is_file() or sha256_bytes(local_p.read_bytes()) != sha256_bytes(up_bytes)):
+                  changed_helpcodes.append(rel)
+                  (staged_dir / "helpcodes" / local_p.name).write_bytes(up_bytes)
+
+          has_changes = dict_changed or bool(changed_helpcodes)
+          out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          summary_path = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
+
+          if not has_changes:
+              print("Dictionary and helpcode tables are already up to date.")
+              out_path.write_text("has_changes=false\n", encoding="utf-8")
+              summary_path.write_text("### 词库检查完成\n- 当前词库与水杉上游完全一致，无需重新打包。\n", encoding="utf-8")
+              raise SystemExit(0)
+
+          # Extract readable release tag from pinyin URL if available
+          pinyin_url = upstream_map["msime-pinyin.db"]["url"]
+          m = re.search(r"/download/([^/]+)/", pinyin_url)
+          dict_tag = m.group(1) if m else upstream_lock.get("source_commit", "latest")[:8]
+
+          # Stage upstream lockfile & download all 6 artifacts for Rust compatibility verification
+          (staged_dir / "desktop-dictionary.lock.json").write_bytes(upstream_lock_bytes)
+          smoke_res_dir = staged_dir / "smoke-resources"
+          smoke_res_dir.mkdir(parents=True, exist_ok=True)
+          (smoke_res_dir / "helpcodes").mkdir(parents=True, exist_ok=True)
+
+          for name in sorted(WANTED_ARTIFACTS):
+              art = upstream_map[name]
+              dest = smoke_res_dir / name
+              print(f"Downloading {name} for compatibility check...")
+              urllib.request.urlretrieve(art["url"], dest)
+              actual = sha256_bytes(dest.read_bytes())
+              if actual != art["sha256"]:
+                  raise SystemExit(f"SHA256 mismatch for {name}: expected {art['sha256']}, got {actual}")
+
+          # Copy helpcodes (new if updated, else current) for smoke test
+          for rel in HELPCODE_FILES:
+              fname = pathlib.Path(rel).name
+              staged_hc = staged_dir / "helpcodes" / fname
+              src = staged_hc if staged_hc.is_file() else pathlib.Path(rel)
+              if src.is_file():
+                  (smoke_res_dir / "helpcodes" / fname).write_bytes(src.read_bytes())
+
+          note_parts = []
+          if dict_changed:
+              note_parts.append(f"基础词库已同步至上游 `{dict_tag}`")
+          if changed_helpcodes:
+              note_parts.append("辅助码表已同步更新")
+          summary_note = "；".join(note_parts)
+
+          with out_path.open("a", encoding="utf-8") as f:
+              f.write("has_changes=true\n")
+              f.write(f"dict_changed={'true' if dict_changed else 'false'}\n")
+              f.write(f"dict_tag={dict_tag}\n")
+              f.write(f"summary_note={summary_note}\n")
+              f.write(f"smoke_dir={smoke_res_dir}\n")
+          PY
+
+      - name: Cache Cargo artifacts for compatibility check
+        if: steps.check.outputs.has_changes == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            platforms/android-lite/rust-jni/target/
+          key: msime-lite-cargo-${{ runner.os }}-${{ hashFiles('platforms/android-lite/rust-jni/Cargo.toml', 'crates/engine/Cargo.toml') }}
+          restore-keys: |
+            msime-lite-cargo-${{ runner.os }}-
+
+      - name: Verify new dictionary compatibility with current Rust engine
+        if: steps.check.outputs.has_changes == 'true'
+        id: compat
+        continue-on-error: true
+        env:
+          MSIME_SMOKE_DICT_DIR: ${{ steps.check.outputs.smoke_dir }}
+        run: |
+          cargo test \
+            --manifest-path platforms/android-lite/rust-jni/Cargo.toml \
+            smoke_test_dictionary_compat_when_env_set \
+            -- --nocapture
+
+      - name: Report incompatibility without touching repo
+        if: steps.check.outputs.has_changes == 'true' && steps.compat.outcome != 'success'
+        run: |
+          echo "### 检测到上游新词库，但与当前引擎不兼容（已跳过自动更新）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 上游词库版本：\`${{ steps.check.outputs.dict_tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 原因：当前 \`crates/engine\` 无法直接加载新版词库，说明水杉上游可能变更了词库底层结构。" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 建议：请同步水杉上游最新 \`crates/engine\` 后再更新词库。本次未修改你的仓库，现有版本不受影响。" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit & push verified dictionary update to feat/gboard-monet
+        id: commit
+        if: steps.check.outputs.has_changes == 'true' && steps.compat.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.check.outputs.dict_changed }}" = "true" ]; then
+            cp /tmp/msime-upstream-stage/desktop-dictionary.lock.json resources/desktop-dictionary.lock.json
+          fi
+          for f in xiaohe_helpcode.txt zrm_helpcode_big_unique.txt; do
+            if [ -f "/tmp/msime-upstream-stage/helpcodes/$f" ]; then
+              cp "/tmp/msime-upstream-stage/helpcodes/$f" "resources/helpcodes/$f"
+            fi
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add resources/desktop-dictionary.lock.json resources/helpcodes/
+
+          if git diff --cached --quiet; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git commit -m "chore(dict): sync upstream dictionary (${{ steps.check.outputs.dict_tag }})"
+          git push origin HEAD:feat/gboard-monet
+
+          NEW_SHA=$(git rev-parse HEAD)
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+          echo "target_sha=$NEW_SHA" >> "$GITHUB_OUTPUT"
+
+          echo "### 上游词库同步成功（已通过引擎兼容性验证）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 更新内容：${{ steps.check.outputs.summary_note }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 提交哈希：\`${NEW_SHA:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 正在自动触发 APK 编译与 Release 发布..." >> "$GITHUB_STEP_SUMMARY"
+
+  build-release:
+    needs: sync-dict
+    if: needs.sync-dict.outputs.updated == 'true'
+    uses: ./.github/workflows/build-android-lite.yml
+    with:
+      checkout_ref: ${{ needs.sync-dict.outputs.target_sha }}
+      include_helpcodes: true
+      release_note_extra: ${{ needs.sync-dict.outputs.summary_note }}
+    secrets: inherit

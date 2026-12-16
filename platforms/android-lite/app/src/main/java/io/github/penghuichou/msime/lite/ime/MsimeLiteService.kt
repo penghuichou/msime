@@ -552,7 +552,7 @@ class MsimeLiteService : InputMethodService() {
                     resourcesDir = dirs.resourcesDir.absolutePath,
                     userDataDir = dirs.userDataDir.absolutePath,
                     cacheDir = dirs.cacheDir.absolutePath,
-                    contentId = AssetExtractor.CONTENT_ID,
+                    contentId = dirs.contentId,
                     configJson = prefs.toEngineConfigJson(),
                 )
                 cfgVer to resp

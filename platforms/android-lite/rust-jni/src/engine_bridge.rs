@@ -643,3 +643,56 @@ impl EngineManager {
         msime_engine::shutdown();
     }
 }
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+
+    /// Runs only when `MSIME_SMOKE_DICT_DIR` is provided (used by CI's weekly upstream
+    /// dictionary sync workflow to prove the current Rust engine cleanly opens and queries
+    /// newly released upstream dictionaries before committing them).
+    #[test]
+    fn smoke_test_dictionary_compat_when_env_set() {
+        let Ok(res_dir) = std::env::var("MSIME_SMOKE_DICT_DIR") else {
+            return;
+        };
+        if res_dir.trim().is_empty() {
+            return;
+        }
+
+        let tmp_root = std::env::temp_dir().join("msime-lite-dict-smoke");
+        let _ = fs::remove_dir_all(&tmp_root);
+        let user_dir = tmp_root.join("user");
+        let cache_dir = tmp_root.join("cache");
+        fs::create_dir_all(&user_dir).expect("create user_dir");
+        fs::create_dir_all(&cache_dir).expect("create cache_dir");
+
+        let mgr = EngineManager::new();
+        let init_resp = mgr.init(
+            &res_dir,
+            user_dir.to_str().expect("utf8 user_dir"),
+            cache_dir.to_str().expect("utf8 cache_dir"),
+            "smoke-compat",
+            "",
+        );
+        assert!(
+            init_resp.ok,
+            "Engine failed to open upstream dictionary: {:?}",
+            init_resp.error
+        );
+
+        let mut last = init_resp;
+        for ch in b"nihc" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok, "input_char failed: {:?}", last.error);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "你好"),
+            "Expected '你好' in Xiaohe Shuangpin candidates for 'nihc', got: {:?}",
+            last.state.candidates
+        );
+
+        mgr.shutdown();
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+}

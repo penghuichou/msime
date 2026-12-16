@@ -427,11 +427,11 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.keyPopupEnabled = it
             })
             box.addView(buildHairlineDivider())
-            box.addView(buildSliderRow("键盘高度比例 (%)", 80f, 130f, prefs.keyboardHeightPercent.toFloat()) { v ->
+            box.addView(buildSliderRow("键盘高度比例 (%)", 80f, 130f, prefs.keyboardHeightPercent.toFloat(), 1f) { v ->
                 prefs.keyboardHeightPercent = v.toInt()
             })
             box.addView(buildHairlineDivider())
-            box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 64f, prefs.bottomPaddingExtraDp.toFloat(), 4f) { v ->
+            box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 64f, prefs.bottomPaddingExtraDp.toFloat(), 1f) { v ->
                 prefs.bottomPaddingExtraDp = v.toInt()
             })
             box.addView(buildHairlineDivider())
@@ -647,8 +647,15 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(4))
         }
+        val clamped = value.coerceIn(from, to)
+        val initialValue = if (step > 0f) {
+            val stepCount = kotlin.math.round((clamped - from) / step)
+            (from + stepCount * step).coerceIn(from, to)
+        } else {
+            clamped
+        }
         val title = TextView(this).apply {
-            text = "$label: ${value.toInt()}"
+            text = "$label: ${initialValue.toInt()}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTextColor(palette.settingsSubtitle)
         }
@@ -656,7 +663,7 @@ class SettingsActivity : AppCompatActivity() {
             valueFrom = from
             valueTo = to
             stepSize = step
-            this.value = value.coerceIn(from, to)
+            this.value = initialValue
             addOnChangeListener { _, v, fromUser ->
                 title.text = "$label: ${v.toInt()}"
                 if (fromUser) onChanged(v)
@@ -702,7 +709,7 @@ class SettingsActivity : AppCompatActivity() {
             if (resp?.ok != true) {
                 val dirs = AssetExtractor.ensureExtracted(this)
                 tmp.copyTo(File(dirs.userDataDir, "msime_user.db"), overwrite = true)
-                File(dirs.userDataDir, "dictionaries/${AssetExtractor.CONTENT_ID}").deleteRecursively()
+                File(dirs.userDataDir, "dictionaries/${dirs.contentId}").deleteRecursively()
             }
             tmp.delete()
         }.onSuccess {

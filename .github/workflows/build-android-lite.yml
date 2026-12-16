@@ -7,6 +7,8 @@ on:
     paths:
       - 'platforms/android-lite/**'
       - 'crates/engine/**'
+      - 'resources/desktop-dictionary.lock.json'
+      - 'resources/helpcodes/**'
       - '.github/workflows/build-android-lite.yml'
   workflow_dispatch:
     inputs:
@@ -16,9 +18,28 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.5.0，Release 将自动附加构建号）'
+        description: 'APK 基础版本号（如 0.5.1，Release 将自动附加时间戳编号）'
         required: false
-        default: '0.5.0'
+        default: '0.5.1'
+        type: string
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: '可选：指定要构建的分支或提交 SHA'
+        required: false
+        default: ''
+        type: string
+      include_helpcodes:
+        required: false
+        default: true
+        type: boolean
+      version_name:
+        required: false
+        default: '0.5.1'
+        type: string
+      release_note_extra:
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -35,6 +56,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout_ref || '' }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -173,7 +196,7 @@ jobs:
 
       - name: Stage helpcode tables (Xiaohe & Ziranma)
         env:
-          INCLUDE_HELPCODES: ${{ github.event_name != 'workflow_dispatch' || inputs.include_helpcodes }}
+          INCLUDE_HELPCODES: ${{ github.event_name == 'push' || inputs.include_helpcodes }}
         run: |
           set -euo pipefail
           mkdir -p platforms/android-lite/app/src/main/assets/helpcodes
@@ -191,15 +214,16 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.5.0' }}
-          RUN_NUM: ${{ github.run_number }}
+          BASE_VERSION: ${{ inputs.version_name || '0.5.1' }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
           MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}
           MSIME_LITE_KEY_PASSWORD: ${{ secrets.MSIME_LITE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          FULL_VERSION="${BASE_VERSION}.${RUN_NUM}"
+          BUILD_STAMP=$(date -u +%Y%m%d%H%M)
+          VERSION_CODE=$(($(date -u +%s) / 60))
+          FULL_VERSION="${BASE_VERSION}.${BUILD_STAMP}"
           TAG_NAME="v${FULL_VERSION}"
 
           if [ -n "$KEYSTORE_B64" ] && [ -n "$MSIME_LITE_KEYSTORE_PASSWORD" ]; then
@@ -219,7 +243,7 @@ jobs:
 
           gradle -p platforms/android-lite \
             -PmsimeLiteVersionName="$FULL_VERSION" \
-            -PmsimeLiteVersionCode="$RUN_NUM" \
+            -PmsimeLiteVersionCode="$VERSION_CODE" \
             assembleRelease \
             --no-daemon --stacktrace
 
@@ -232,13 +256,15 @@ jobs:
           SIZE_MB=$(du -m "$APK_DST" | cut -f1)
           SIGN_MODE=$([ -n "${MSIME_LITE_KEYSTORE_FILE:-}" ] && echo "永久 Release 密钥" || echo "临时 Debug 密钥")
           CERT_SHA256=$(keytool -printcert -jarfile "$APK_DST" 2>/dev/null | awk '/SHA256:/{print $2; exit}' || true)
+          TARGET_SHA=$(git rev-parse HEAD)
           echo "full_version=$FULL_VERSION" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_path=$APK_DST" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
           echo "### MSIME Lite APK 构建成功" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Release Tag：\`${TAG_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release Tag：\`${TAG_NAME}\` (versionCode \`${VERSION_CODE}\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- 文件名：\`${APK_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 体积：约 **${SIZE_MB} MB**" >> "$GITHUB_STEP_SUMMARY"
           echo "- 签名模式：**${SIGN_MODE}** (\`${CERT_SHA256:-unknown}\`)" >> "$GITHUB_STEP_SUMMARY"
@@ -248,14 +274,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ steps.build.outputs.tag_name }}
           APK_PATH: ${{ steps.build.outputs.apk_path }}
+          TARGET_SHA: ${{ steps.build.outputs.target_sha }}
+          RELEASE_NOTE_EXTRA: ${{ inputs.release_note_extra || '' }}
         run: |
           set -euo pipefail
-          NOTES="MSIME Lite 自动构建发布（commit \`${GITHUB_SHA::7}\`）。支持 Obtainium 直接追踪更新安装。"
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          NOTES="MSIME Lite 自动构建发布（commit \`${SHORT_SHA}\`）。支持 Obtainium 直接追踪更新安装。"
+          if [ -n "$RELEASE_NOTE_EXTRA" ]; then
+            NOTES="${NOTES}
+
+${RELEASE_NOTE_EXTRA}"
+          fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_PATH" --clobber
           else
             gh release create "$TAG_NAME" "$APK_PATH" \
-              --target "$GITHUB_SHA" \
+              --target "$TARGET_SHA" \
               --title "MSIME Lite $TAG_NAME" \
               --notes "$NOTES"
           fi
