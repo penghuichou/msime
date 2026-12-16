@@ -281,9 +281,7 @@ jobs:
           SHORT_SHA="${TARGET_SHA:0:7}"
           NOTES="MSIME Lite 自动构建发布（commit \`${SHORT_SHA}\`）。支持 Obtainium 直接追踪更新安装。"
           if [ -n "$RELEASE_NOTE_EXTRA" ]; then
-            NOTES="${NOTES}
-
-${RELEASE_NOTE_EXTRA}"
+            NOTES="$(printf '%s\n\n%s' "$NOTES" "$RELEASE_NOTE_EXTRA")"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_PATH" --clobber
