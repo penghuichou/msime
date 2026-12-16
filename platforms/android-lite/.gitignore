@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+local.properties
+rust-jni/target/
+app/src/main/jniLibs/
+app/src/main/assets/msime-data/
+app/src/main/assets/helpcodes/
