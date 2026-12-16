@@ -203,10 +203,16 @@ jobs:
           TAG_NAME="v${FULL_VERSION}"
 
           if [ -n "$KEYSTORE_B64" ] && [ -n "$MSIME_LITE_KEYSTORE_PASSWORD" ]; then
-            export MSIME_LITE_KEYSTORE_FILE="$RUNNER_TEMP/msime-lite-release.jks"
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$MSIME_LITE_KEYSTORE_FILE"
+            export MSIME_LITE_KEYSTORE_FILE="$RUNNER_TEMP/msime-lite-release.p12"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$MSIME_LITE_KEYSTORE_FILE"
             trap 'rm -f "$MSIME_LITE_KEYSTORE_FILE"' EXIT
-            echo "Signing with configured release keystore secret."
+            if [ -z "${MSIME_LITE_KEY_ALIAS:-}" ]; then
+              DETECTED_ALIAS=$(keytool -list -keystore "$MSIME_LITE_KEYSTORE_FILE" -storepass:env MSIME_LITE_KEYSTORE_PASSWORD | awk -F',' '/PrivateKeyEntry/{print $1; exit}')
+              if [ -n "$DETECTED_ALIAS" ]; then
+                export MSIME_LITE_KEY_ALIAS="$DETECTED_ALIAS"
+              fi
+            fi
+            echo "Signing with permanent release keystore secret (alias: ${MSIME_LITE_KEY_ALIAS:-msime-lite})."
           else
             echo "No release keystore secret configured; using cached debug keystore."
           fi
@@ -224,6 +230,8 @@ jobs:
           cp "$APK_SRC" "$APK_DST"
 
           SIZE_MB=$(du -m "$APK_DST" | cut -f1)
+          SIGN_MODE=$([ -n "${MSIME_LITE_KEYSTORE_FILE:-}" ] && echo "永久 Release 密钥" || echo "临时 Debug 密钥")
+          CERT_SHA256=$(keytool -printcert -jarfile "$APK_DST" 2>/dev/null | awk '/SHA256:/{print $2; exit}' || true)
           echo "full_version=$FULL_VERSION" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_path=$APK_DST" >> "$GITHUB_OUTPUT"
@@ -233,6 +241,7 @@ jobs:
           echo "- Release Tag：\`${TAG_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 文件名：\`${APK_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 体积：约 **${SIZE_MB} MB**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 签名模式：**${SIGN_MODE}** (\`${CERT_SHA256:-unknown}\`)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish GitHub Release (for Obtainium auto-updates)
         env:
