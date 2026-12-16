@@ -84,16 +84,16 @@ class LitePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_HAPTICS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, value).apply()
 
-    /** 0..100 */
+    /** 10..100 */
     var hapticsStrength: Int
-        get() = prefs.getInt(KEY_HAPTICS_STRENGTH, 65).coerceIn(10, 100)
+        get() = prefs.getInt(KEY_HAPTICS_STRENGTH, 70).coerceIn(10, 100)
         set(value) = prefs.edit().putInt(KEY_HAPTICS_STRENGTH, value.coerceIn(10, 100)).apply()
 
     var soundEnabled: Boolean
         get() = prefs.getBoolean(KEY_SOUND_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_SOUND_ENABLED, value).apply()
 
-    /** 0..100 */
+    /** 5..100 */
     var soundVolume: Int
         get() = prefs.getInt(KEY_SOUND_VOLUME, 55).coerceIn(5, 100)
         set(value) = prefs.edit().putInt(KEY_SOUND_VOLUME, value.coerceIn(5, 100)).apply()
@@ -102,10 +102,28 @@ class LitePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_POPUP_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_POPUP_ENABLED, value).apply()
 
-    /** Percentage of default Gboard height: 85..125 */
+    /** Swipe down on letter keys to input corner digit/symbol hints */
+    var swipeDownSymbolEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SWIPE_DOWN_SYMBOL, true)
+        set(value) = prefs.edit().putBoolean(KEY_SWIPE_DOWN_SYMBOL, value).apply()
+
+    /** Percentage of default Gboard height (252dp): 85..125 */
     var keyboardHeightPercent: Int
         get() = prefs.getInt(KEY_KEYBOARD_HEIGHT_PERCENT, 100).coerceIn(85, 125)
         set(value) = prefs.edit().putInt(KEY_KEYBOARD_HEIGHT_PERCENT, value.coerceIn(85, 125)).apply()
+
+    fun getRecentEmojis(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS
+        return raw.split("|").filter { it.isNotEmpty() }
+    }
+
+    fun recordRecentEmoji(emoji: String) {
+        val current = getRecentEmojis().toMutableList()
+        current.remove(emoji)
+        current.add(0, emoji)
+        val trimmed = current.take(28)
+        prefs.edit().putString(KEY_RECENT_EMOJIS, trimmed.joinToString("|")).apply()
+    }
 
     val configVersion: Long
         get() = prefs.getLong(KEY_CONFIG_VERSION, 0L)
@@ -135,6 +153,8 @@ class LitePrefs(context: Context) {
         const val HELPCODE_XIAOHE = "xiaohe"
         const val HELPCODE_ZIRANMA = "ziranma"
 
+        private const val DEFAULT_RECENT_EMOJIS = "😂|😊|❤️|👍|😭|🙏|🔥|🎉|😍|🤣|😅|🤔|👌|✨|🥰|😎|😁|🙌|💯|👏|🤗|😴|🥳|🤩"
+
         private const val KEY_SCHEME = "scheme"
         private const val KEY_HELPCODE_ENABLED = "helpcode_enabled"
         private const val KEY_HELPCODE_SCHEMA = "helpcode_schema"
@@ -150,7 +170,9 @@ class LitePrefs(context: Context) {
         private const val KEY_SOUND_ENABLED = "sound_enabled"
         private const val KEY_SOUND_VOLUME = "sound_volume"
         private const val KEY_POPUP_ENABLED = "popup_enabled"
+        private const val KEY_SWIPE_DOWN_SYMBOL = "swipe_down_symbol"
         private const val KEY_KEYBOARD_HEIGHT_PERCENT = "keyboard_height_percent"
+        private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CONFIG_VERSION = "config_version"
     }
 }

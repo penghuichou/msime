@@ -1,44 +1,71 @@
 package io.github.penghuichou.msime.lite.settings
 
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
+import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.AssetExtractor
 import io.github.penghuichou.msime.lite.engine.NativeEngine
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
+import io.github.penghuichou.msime.lite.theme.MonetPalette
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * Clean Material You (Monet) settings activity for MSIME Lite:
- * - Enable / Switch IME quick actions
- * - Scheme selector (Xiaohe Shuangpin / Quanpin)
- * - Auxiliary code settings (Xiaohe / Ziranma / Custom import, Direct Helpcode switch, Comma 4-code narrowing)
- * - Haptics & Sound sliders with live tactile preview
- * - User dictionary backup export / import (SAF)
+ * Pixel Gboard-style Material 3 Expressive Settings:
+ * - Edge-to-edge Monet surface background
+ * - Circular top-left back button + large 32sp headline
+ * - Borderless 24dp filled surfaceContainer grouped cards with hairline dividers
+ * - Clean drill-down sub-pages for Scheme, Helpcode, Preferences, Haptics & Sound, Dictionary, About
  */
 class SettingsActivity : AppCompatActivity() {
 
+    private enum class Page(val title: String) {
+        HOME("MSIME Lite 设置"),
+        SCHEME("输入方案"),
+        HELPCODE("辅助码与四码收缩"),
+        PREFERENCES("偏好设置与外观"),
+        FEEDBACK("震动与按键音"),
+        DICTIONARY("个人词库与备份"),
+        ABOUT("关于与开源许可"),
+    }
+
     private lateinit var prefs: LitePrefs
     private lateinit var feedback: FeedbackManager
+    private lateinit var palette: MonetPalette
+
+    private lateinit var rootScroll: ScrollView
+    private lateinit var contentColumn: LinearLayout
+    private var currentPage = Page.HOME
+    private var topInsetPx = 0
+    private var bottomInsetPx = 0
 
     private val exportDictLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -62,41 +89,201 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = LitePrefs(this)
         feedback = FeedbackManager(this, prefs)
+        palette = MonetPalette.resolve(this)
 
-        val density = resources.displayMetrics.density
-        fun dp(v: Int) = (v * density).toInt()
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(36), dp(16), dp(32))
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !palette.isDark
+            isAppearanceLightNavigationBars = !palette.isDark
         }
 
-        // Title header
-        content.addView(TextView(this).apply {
-            text = "MSIME Lite"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-            setPadding(dp(4), dp(4), dp(4), dp(2))
-        })
-        content.addView(TextView(this).apply {
-            text = "极简莫奈取色 · Gboard 布局手感 · 全拼 / 小鹤双拼 + 辅助码"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            alpha = 0.72f
-            setPadding(dp(4), 0, dp(4), dp(16))
+        contentColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        rootScroll = ScrollView(this).apply {
+            setBackgroundColor(palette.settingsBg)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(
+                contentColumn,
+                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+        setContentView(rootScroll)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            topInsetPx = bars.top
+            bottomInsetPx = bars.bottom
+            applyRootPadding()
+            insets
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (currentPage != Page.HOME) {
+                    navigateTo(Page.HOME)
+                } else {
+                    finish()
+                }
+            }
         })
 
-        // 1. Quick setup card
-        content.addView(buildCard("快速启用") { box ->
+        renderCurrentPage()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        feedback.release()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun applyRootPadding() {
+        contentColumn.setPadding(
+            dp(16),
+            topInsetPx + dp(14),
+            dp(16),
+            bottomInsetPx + dp(28)
+        )
+    }
+
+    private fun navigateTo(page: Page) {
+        currentPage = page
+        renderCurrentPage()
+        rootScroll.scrollTo(0, 0)
+    }
+
+    private fun renderCurrentPage() {
+        palette = MonetPalette.resolve(this)
+        rootScroll.setBackgroundColor(palette.settingsBg)
+        contentColumn.removeAllViews()
+        applyRootPadding()
+
+        // Circular back button (Gboard style)
+        val backCircle = ImageView(this).apply {
+            setImageResource(R.drawable.ic_arrow_back)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setColorFilter(palette.settingsTitle)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.settingsCardBg)
+            }
+            setOnClickListener {
+                if (currentPage != Page.HOME) navigateTo(Page.HOME) else finish()
+            }
+        }
+        contentColumn.addView(
+            backCircle,
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                bottomMargin = dp(24)
+            }
+        )
+
+        // Large Material 3 Expressive headline
+        contentColumn.addView(TextView(this).apply {
+            text = currentPage.title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            setTextColor(palette.settingsTitle)
+            setPadding(dp(4), 0, dp(4), dp(22))
+        })
+
+        when (currentPage) {
+            Page.HOME -> renderHome()
+            Page.SCHEME -> renderSchemePage()
+            Page.HELPCODE -> renderHelpcodePage()
+            Page.PREFERENCES -> renderPreferencesPage()
+            Page.FEEDBACK -> renderFeedbackPage()
+            Page.DICTIONARY -> renderDictionaryPage()
+            Page.ABOUT -> renderAboutPage()
+        }
+    }
+
+    private fun renderHome() {
+        // Group 1: Core input (Scheme & Helpcode)
+        val schemeSub = buildString {
+            append(if (prefs.scheme == LitePrefs.SCHEME_QUANPIN) "全拼" else "小鹤双拼")
+            if (prefs.autocorrect) append(" · 纠错开")
+        }
+        val hcSub = if (!prefs.helpcodeEnabled) {
+            "已关闭"
+        } else {
+            val name = when {
+                prefs.helpcodeSchema == LitePrefs.HELPCODE_ZIRANMA -> "自然码辅助码"
+                prefs.helpcodeSchema.startsWith("custom/") -> "自定义码表"
+                else -> "小鹤形码"
+            }
+            val direct = if (prefs.directHelpcode) "直接辅助开" else "常规辅助"
+            val comma = if (prefs.directHelpcode && prefs.commaNarrowing) " · 逗号收缩" else ""
+            "$name · $direct$comma"
+        }
+
+        contentColumn.addView(
+            buildGroupedCard(
+                listOf(
+                    buildMenuRow(R.drawable.ic_settings_language, "输入方案", schemeSub) {
+                        navigateTo(Page.SCHEME)
+                    },
+                    buildMenuRow(R.drawable.ic_settings_helpcode, "辅助码与四码收缩", hcSub) {
+                        navigateTo(Page.HELPCODE)
+                    },
+                )
+            )
+        )
+
+        // Group 2: Preferences & Tactile feel
+        val prefSub = "莫奈取色 · 高度 ${prefs.keyboardHeightPercent}% · 下滑符号${if (prefs.swipeDownSymbolEnabled) "开" else "关"}"
+        val fbSub = buildString {
+            append(if (prefs.hapticsEnabled) "震动 ${prefs.hapticsStrength}%" else "震动关")
+            append(" · ")
+            append(if (prefs.soundEnabled) "按键音 ${prefs.soundVolume}%" else "按键音关")
+        }
+
+        contentColumn.addView(
+            buildGroupedCard(
+                listOf(
+                    buildMenuRow(R.drawable.ic_settings_tune, "偏好设置与外观", prefSub) {
+                        navigateTo(Page.PREFERENCES)
+                    },
+                    buildMenuRow(R.drawable.ic_settings_vibration, "震动与按键音", fbSub) {
+                        navigateTo(Page.FEEDBACK)
+                    },
+                )
+            )
+        )
+
+        // Group 3: Dictionary & About
+        val dictSub = "本地学词${if (prefs.learning) "开" else "关"} · 导出与恢复备份"
+        contentColumn.addView(
+            buildGroupedCard(
+                listOf(
+                    buildMenuRow(R.drawable.ic_settings_dictionary, "个人词库与备份", dictSub) {
+                        navigateTo(Page.DICTIONARY)
+                    },
+                    buildMenuRow(R.drawable.ic_settings_info, "关于与开源许可", "MSIME Lite · GPL-3.0 · 零遥测") {
+                        navigateTo(Page.ABOUT)
+                    },
+                )
+            )
+        )
+
+        // Group 4: Quick enable / switch input method actions
+        contentColumn.addView(buildSectionCard { box ->
             val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             btnRow.addView(MaterialButton(this).apply {
-                text = "1. 启用输入法"
+                text = "启用输入法"
                 setOnClickListener {
                     startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
                 }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(10)
             })
             btnRow.addView(MaterialButton(this).apply {
-                text = "2. 切换输入法"
+                text = "切换为当前键盘"
                 setOnClickListener {
                     val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                     imm.showInputMethodPicker()
@@ -104,17 +291,22 @@ class SettingsActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             box.addView(btnRow)
         })
+    }
 
-        // 2. Input scheme card
-        content.addView(buildCard("输入方案") { box ->
+    private fun renderSchemePage() {
+        contentColumn.addView(buildSectionCard { box ->
             val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
             val rbShuangpin = RadioButton(this).apply {
-                text = "小鹤双拼（默认）"
-                id = ViewGroup.generateViewId()
+                text = "小鹤双拼（推荐）"
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
             }
             val rbQuanpin = RadioButton(this).apply {
                 text = "全拼"
-                id = ViewGroup.generateViewId()
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
             }
             group.addView(rbShuangpin)
             group.addView(rbQuanpin)
@@ -123,104 +315,140 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.scheme = if (checkedId == rbQuanpin.id) LitePrefs.SCHEME_QUANPIN else LitePrefs.SCHEME_SHUANGPIN
             }
             box.addView(group)
+        })
 
-            box.addView(buildSwitch("双拼预编辑显示原始按键", prefs.shuangpinPreeditRaw) {
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("双拼预编辑显示原始按键", "显示 ni'hc 而非展开全拼", prefs.shuangpinPreeditRaw) {
                 prefs.shuangpinPreeditRaw = it
             })
-            box.addView(buildSwitch("拼写纠错", prefs.autocorrect) {
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("拼写纠错", "自动纠正相邻误触与字母颠倒", prefs.autocorrect) {
                 prefs.autocorrect = it
             })
         })
+    }
 
-        // 3. Auxiliary code card
-        content.addView(buildCard("辅助码与四码收缩") { box ->
-            box.addView(buildSwitch("启用辅助码", prefs.helpcodeEnabled) {
+    private fun renderHelpcodePage() {
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("启用辅助码", "总开关，关闭后恢复纯拼音/纯双拼", prefs.helpcodeEnabled) {
                 prefs.helpcodeEnabled = it
             })
-            box.addView(buildSwitch("直接辅助码（无需引导键，直接跟打）", prefs.directHelpcode) {
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("直接辅助码", "无需引导键，双拼后直接跟打形码", prefs.directHelpcode) {
                 prefs.directHelpcode = it
             })
-            box.addView(buildSwitch("编码中短按逗号（,）四码收缩（长按上屏逗号）", prefs.commaNarrowing) {
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("逗号（,）四码收缩", "编码中短按逗号触发四码收缩，长按或下滑输出逗号", prefs.commaNarrowing) {
                 prefs.commaNarrowing = it
             })
-            box.addView(buildSwitch("候选词旁显示辅助码提示", prefs.showHelpcodeHint) {
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("候选词旁显示辅助码提示", "帮助记忆生僻字形码", prefs.showHelpcodeHint) {
                 prefs.showHelpcodeHint = it
             })
+        })
 
-            val hcGroup = RadioGroup(this).apply {
-                orientation = RadioGroup.VERTICAL
-                setPadding(0, dp(6), 0, dp(4))
-            }
+        contentColumn.addView(buildSectionCard { box ->
+            val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
             val rbXiaohe = RadioButton(this).apply {
                 text = "小鹤形码"
-                id = ViewGroup.generateViewId()
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
             }
             val rbZrm = RadioButton(this).apply {
                 text = "自然码辅助码"
-                id = ViewGroup.generateViewId()
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
             }
             val rbCustom = RadioButton(this).apply {
                 text = if (prefs.customHelpcodeLabel.isNotEmpty()) "自定义：${prefs.customHelpcodeLabel}" else "自定义辅助码表（未导入）"
-                id = ViewGroup.generateViewId()
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
                 isEnabled = prefs.customHelpcodeLabel.isNotEmpty()
             }
-            hcGroup.addView(rbXiaohe)
-            hcGroup.addView(rbZrm)
-            hcGroup.addView(rbCustom)
+            group.addView(rbXiaohe)
+            group.addView(rbZrm)
+            group.addView(rbCustom)
             when {
-                prefs.helpcodeSchema == LitePrefs.HELPCODE_ZIRANMA -> hcGroup.check(rbZrm.id)
-                prefs.helpcodeSchema.startsWith("custom/") && rbCustom.isEnabled -> hcGroup.check(rbCustom.id)
-                else -> hcGroup.check(rbXiaohe.id)
+                prefs.helpcodeSchema == LitePrefs.HELPCODE_ZIRANMA -> group.check(rbZrm.id)
+                prefs.helpcodeSchema.startsWith("custom/") && rbCustom.isEnabled -> group.check(rbCustom.id)
+                else -> group.check(rbXiaohe.id)
             }
-            hcGroup.setOnCheckedChangeListener { _, checkedId ->
+            group.setOnCheckedChangeListener { _, checkedId ->
                 prefs.helpcodeSchema = when (checkedId) {
                     rbZrm.id -> LitePrefs.HELPCODE_ZIRANMA
                     rbCustom.id -> "custom/user_helpcode"
                     else -> LitePrefs.HELPCODE_XIAOHE
                 }
             }
-            box.addView(hcGroup)
+            box.addView(group)
 
             box.addView(MaterialButton(this).apply {
                 text = "导入自定义辅助码表 (.txt)"
                 setOnClickListener {
                     importHelpcodeLauncher.launch(arrayOf("text/plain", "*/*"))
                 }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
             })
         })
+    }
 
-        // 4. Tactile & acoustic feedback card
-        content.addView(buildCard("Gboard 触觉与按键音") { box ->
-            box.addView(buildSwitch("按键震动（线性马达 PRIMITIVE_TICK）", prefs.hapticsEnabled) {
-                prefs.hapticsEnabled = it
+    private fun renderPreferencesPage() {
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("字母键下滑输入符号与数字", "在字母键上向下滑动快速输入角标符号", prefs.swipeDownSymbolEnabled) {
+                prefs.swipeDownSymbolEnabled = it
             })
-            box.addView(buildSlider("震动强度", 10f, 100f, prefs.hapticsStrength.toFloat()) { v ->
-                prefs.hapticsStrength = v.toInt()
-                feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
-            })
-            box.addView(buildSwitch("低延迟按键音（SoundPool）", prefs.soundEnabled) {
-                prefs.soundEnabled = it
-            })
-            box.addView(buildSlider("按键音量", 5f, 100f, prefs.soundVolume.toFloat()) { v ->
-                prefs.soundVolume = v.toInt()
-                feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
-            })
-            box.addView(buildSwitch("按键弹出预览气泡", prefs.keyPopupEnabled) {
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("按键弹出预览气泡", "按下字母键时显示悬浮放大气泡", prefs.keyPopupEnabled) {
                 prefs.keyPopupEnabled = it
             })
-            box.addView(buildSlider("键盘高度比例 (%)", 85f, 125f, prefs.keyboardHeightPercent.toFloat()) { v ->
+            box.addView(buildHairlineDivider())
+            box.addView(buildSliderRow("键盘高度比例 (%)", 85f, 125f, prefs.keyboardHeightPercent.toFloat()) { v ->
                 prefs.keyboardHeightPercent = v.toInt()
             })
         })
+    }
 
-        // 5. User lexicon persistence card
-        content.addView(buildCard("个人词库持久化与备份（告别丢失词库）") { box ->
-            box.addView(buildSwitch("启用本地词频与自造词学习", prefs.learning) {
+    private fun renderFeedbackPage() {
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("按键触觉震动", "使用 Android 线性马达 PRIMITIVE_CLICK + USAGE_TOUCH", prefs.hapticsEnabled) {
+                prefs.hapticsEnabled = it
+            })
+            box.addView(buildSliderRow("震动强度", 10f, 100f, prefs.hapticsStrength.toFloat()) { v ->
+                prefs.hapticsStrength = v.toInt()
+                feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("低延迟按键音", "SoundPool 分区点击音色（字母/空格/退格/回车）", prefs.soundEnabled) {
+                prefs.soundEnabled = it
+            })
+            box.addView(buildSliderRow("按键音量", 5f, 100f, prefs.soundVolume.toFloat()) { v ->
+                prefs.soundVolume = v.toInt()
+                feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+            })
+            box.addView(MaterialButton(this).apply {
+                text = "点此测试震动与音效手感"
+                setOnClickListener {
+                    feedback.performFeedback(FeedbackManager.KeyZone.ENTER)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+            })
+        })
+    }
+
+    private fun renderDictionaryPage() {
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("本地词频与自造词学习", "持久化保存在本机 SQLite，绝不丢失", prefs.learning) {
                 prefs.learning = it
             })
+            box.addView(buildHairlineDivider())
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(8), 0, 0)
+                setPadding(0, dp(12), 0, dp(4))
             }
             row.addView(MaterialButton(this).apply {
                 text = "导出词库备份"
@@ -228,7 +456,7 @@ class SettingsActivity : AppCompatActivity() {
                     exportDictLauncher.launch("msime_lite_user_dict.db")
                 }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
+                marginEnd = dp(10)
             })
             row.addView(MaterialButton(this).apply {
                 text = "恢复词库备份"
@@ -238,74 +466,161 @@ class SettingsActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             box.addView(row)
         })
+    }
 
-        // 6. About & Open Source card
-        content.addView(buildCard("开源许可") { box ->
+    private fun renderAboutPage() {
+        contentColumn.addView(buildSectionCard { box ->
             box.addView(TextView(this).apply {
-                text = "基于水杉输入法（MSIME）纯 Rust 引擎构建，采用 GPL-3.0-only 协议开源。\n" +
-                    "· 零遥测、零云端上传、零广告\n" +
+                text = "MSIME Lite\n\n" +
+                    "· 基于水杉输入法（MSIME）纯 Rust 核心引擎构建\n" +
+                    "· 采用 GPL-3.0-only 开源协议，引擎库遵循 MPL-2.0\n" +
+                    "· 零遥测、零云端上传、零广告、零冗余模块\n" +
                     "· 语音输入直接调用系统 Google 语音输入\n" +
                     "· 词库数据保留上游 rime-ice (GPL-3.0) / CC-BY-SA-4.0 / SCOWL 许可声明"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                alpha = 0.78f
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(palette.settingsTitle)
+                setLineSpacing(dp(4).toFloat(), 1.0f)
             })
         })
-
-        val scroll = ScrollView(this).apply { addView(content) }
-        setContentView(scroll)
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        feedback.release()
-    }
-
-    private fun buildCard(title: String, populate: (LinearLayout) -> Unit): MaterialCardView {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int) = (v * density).toInt()
-
-        val inner = LinearLayout(this).apply {
+    private fun buildGroupedCard(rows: List<View>): LinearLayout {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = 24f * resources.displayMetrics.density
+                setColor(palette.settingsCardBg)
+            }
+            clipToOutline = true
         }
-        inner.addView(TextView(this).apply {
-            text = title
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-            setPadding(0, 0, 0, dp(8))
-        })
-        populate(inner)
+        rows.forEachIndexed { idx, row ->
+            if (idx > 0) card.addView(buildHairlineDivider())
+            card.addView(row)
+        }
+        card.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(16)
+        }
+        return card
+    }
 
-        return MaterialCardView(this).apply {
-            radius = 16f * density
-            cardElevation = 0f
-            addView(inner)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(12)
+    private fun buildSectionCard(populate: (LinearLayout) -> Unit): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = 24f * resources.displayMetrics.density
+                setColor(palette.settingsCardBg)
             }
         }
+        populate(card)
+        card.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = dp(16)
+        }
+        return card
     }
 
-    private fun buildSwitch(label: String, initial: Boolean, onChanged: (Boolean) -> Unit): MaterialSwitch {
-        return MaterialSwitch(this).apply {
-            text = label
+    private fun buildMenuRow(
+        @DrawableRes iconRes: Int,
+        title: String,
+        subtitle: String,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        val outValue = TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            setBackgroundResource(outValue.resourceId)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+        val icon = ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(palette.settingsIcon)
+        }
+        row.addView(icon, LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            marginEnd = dp(18)
+        })
+
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(TextView(this).apply {
+            text = title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTextColor(palette.settingsTitle)
+        })
+        if (subtitle.isNotEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(palette.settingsSubtitle)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
+    private fun buildSwitchRow(
+        title: String,
+        subtitle: String,
+        initial: Boolean,
+        onChanged: (Boolean) -> Unit,
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(TextView(this).apply {
+            text = title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTextColor(palette.settingsTitle)
+        })
+        if (subtitle.isNotEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(palette.settingsSubtitle)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        val sw = MaterialSwitch(this).apply {
             isChecked = initial
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
             setOnCheckedChangeListener { _, checked -> onChanged(checked) }
         }
+        row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(12)
+        })
+        row.addView(sw)
+        return row
     }
 
-    private fun buildSlider(label: String, from: Float, to: Float, value: Float, onChanged: (Float) -> Unit): LinearLayout {
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun buildSliderRow(
+        label: String,
+        from: Float,
+        to: Float,
+        value: Float,
+        onChanged: (Float) -> Unit,
+    ): LinearLayout {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
         val title = TextView(this).apply {
             text = "$label: ${value.toInt()}"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            alpha = 0.8f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(palette.settingsSubtitle)
         }
         val slider = Slider(this).apply {
             valueFrom = from
@@ -322,12 +637,16 @@ class SettingsActivity : AppCompatActivity() {
         return container
     }
 
+    private fun buildHairlineDivider(): View = View(this).apply {
+        setBackgroundColor(palette.divider)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+    }
+
     private fun exportUserDictionary(uri: Uri) {
         runCatching {
             val tmp = File(cacheDir, "export_user_dict.db")
             val dirs = AssetExtractor.ensureExtracted(this)
             val journal = File(dirs.userDataDir, "msime_user.db")
-            // Try active engine flush first; fallback to direct file copy if IME service isn't running yet
             val resp = runCatching { NativeEngine.exportUserDictionary(tmp.absolutePath) }.getOrNull()
             val source = if (resp?.ok == true && tmp.isFile) tmp else journal
             require(source.isFile) { "尚未产生个人词库记录，请先使用输入法打字后再导出" }
@@ -351,7 +670,6 @@ class SettingsActivity : AppCompatActivity() {
 
             val resp = runCatching { NativeEngine.importUserDictionary(tmp.absolutePath) }.getOrNull()
             if (resp?.ok != true) {
-                // If IME service isn't active yet, stage directly into userDataDir and clear generation dir for replay
                 val dirs = AssetExtractor.ensureExtracted(this)
                 tmp.copyTo(File(dirs.userDataDir, "msime_user.db"), overwrite = true)
                 File(dirs.userDataDir, "dictionaries/${AssetExtractor.CONTENT_ID}").deleteRecursively()
@@ -377,7 +695,7 @@ class SettingsActivity : AppCompatActivity() {
             prefs.helpcodeEnabled = true
         }.onSuccess {
             Toast.makeText(this, "自定义辅助码表导入成功，已自动启用", Toast.LENGTH_LONG).show()
-            recreate()
+            renderCurrentPage()
         }.onFailure { e ->
             Toast.makeText(this, "导入失败: ${e.message}", Toast.LENGTH_LONG).show()
         }

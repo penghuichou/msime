@@ -1,5 +1,7 @@
 package io.github.penghuichou.msime.lite.ui
 
+import androidx.annotation.DrawableRes
+import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 
 enum class KeyboardLayer {
@@ -18,6 +20,7 @@ enum class KeyActionType {
     LAYER_ALPHA,
     COMMA,
     PERIOD,
+    EMOJI,
     LANG_TOGGLE,
     SPACE,
     ENTER,
@@ -27,11 +30,13 @@ enum class KeyActionType {
 enum class KeyVisualStyle {
     NORMAL,
     FUNCTION,
+    PILL,
     ENTER,
 }
 
 data class KeySpec(
-    val label: String,
+    val label: String = "",
+    @DrawableRes val iconRes: Int = 0,
     val hint: String = "",
     val action: KeyActionType,
     val primaryChar: Char = '\u0000',
@@ -42,11 +47,8 @@ data class KeySpec(
 )
 
 /**
- * Exact 4-row Gboard 26-key proportions & symbol layers:
- * Row 1: 10 equal keys (q..p, weight 1.0 each)
- * Row 2: 9 centered keys with 0.5u side indent (a..l, weight 1.0 each)
- * Row 3: Shift (1.5u) + z..m (7 * 1.0u) + Backspace (1.5u)
- * Row 4: ?123 (1.5u) + Comma (1.0u) + Lang (1.0u) + Space (4.0u) + Period (1.0u) + Enter (1.5u)
+ * Pixel Gboard-aligned 4-row 26-key layout with uniform vector icons,
+ * full-capsule ?123 and Enter pills, Emoji key, and swipe-down/long-press symbol hints.
  */
 object KeyboardModel {
 
@@ -54,6 +56,7 @@ object KeyboardModel {
         layer: KeyboardLayer,
         shifted: Boolean,
         spaceLabel: String,
+        @DrawableRes enterIconRes: Int,
         enterLabel: String,
         commaNarrowingHint: Boolean,
     ): List<List<KeySpec>> {
@@ -62,6 +65,7 @@ object KeyboardModel {
                 isEnglish = false,
                 shifted = shifted,
                 spaceLabel = spaceLabel,
+                enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
                 commaHint = if (commaNarrowingHint) "缩" else "",
             )
@@ -70,12 +74,13 @@ object KeyboardModel {
                 isEnglish = true,
                 shifted = shifted,
                 spaceLabel = spaceLabel,
+                enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
                 commaHint = "",
             )
 
-            KeyboardLayer.SYMBOLS_1 -> buildSymbols1Rows(enterLabel)
-            KeyboardLayer.SYMBOLS_2 -> buildSymbols2Rows(enterLabel)
+            KeyboardLayer.SYMBOLS_1 -> buildSymbols1Rows(enterIconRes, enterLabel)
+            KeyboardLayer.SYMBOLS_2 -> buildSymbols2Rows(enterIconRes, enterLabel)
         }
     }
 
@@ -83,6 +88,7 @@ object KeyboardModel {
         isEnglish: Boolean,
         shifted: Boolean,
         spaceLabel: String,
+        @DrawableRes enterIconRes: Int,
         enterLabel: String,
         commaHint: String,
     ): List<List<KeySpec>> {
@@ -101,7 +107,7 @@ object KeyboardModel {
         }
 
         val r2Letters = "asdfghjkl"
-        val r2Hints = listOf("@", "#", "$", "%", "&", "-", "+", "(", ")")
+        val r2Hints = listOf("@", "#", "$", "_", "&", "-", "+", "(", ")")
         val row2 = r2Letters.indices.map { i ->
             val ch = if (shifted) r2Letters[i].uppercaseChar() else r2Letters[i]
             KeySpec(
@@ -114,11 +120,15 @@ object KeyboardModel {
         }
 
         val r3Letters = "zxcvbnm"
-        val r3Hints = listOf("*", "\"", "'", ":", ";", "!", "?")
+        val r3Hints = if (isEnglish) {
+            listOf("`", "\"", "'", ":", ";", "!", "?")
+        } else {
+            listOf("`", "“", "’", "：", "；", "！", "？")
+        }
         val row3 = buildList {
             add(
                 KeySpec(
-                    label = if (shifted) "⬆" else "⇧",
+                    iconRes = if (shifted) R.drawable.ic_key_shift_filled else R.drawable.ic_key_shift,
                     action = KeyActionType.SHIFT,
                     weight = 1.5f,
                     style = KeyVisualStyle.FUNCTION,
@@ -139,7 +149,7 @@ object KeyboardModel {
             }
             add(
                 KeySpec(
-                    label = "⌫",
+                    iconRes = R.drawable.ic_key_backspace,
                     action = KeyActionType.BACKSPACE,
                     weight = 1.5f,
                     style = KeyVisualStyle.FUNCTION,
@@ -155,8 +165,8 @@ object KeyboardModel {
             KeySpec(
                 label = "?123",
                 action = KeyActionType.LAYER_SYMBOLS_1,
-                weight = 1.5f,
-                style = KeyVisualStyle.FUNCTION,
+                weight = 1.40f,
+                style = KeyVisualStyle.PILL,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
@@ -165,23 +175,30 @@ object KeyboardModel {
                 action = KeyActionType.COMMA,
                 primaryChar = ',',
                 longPressText = commaLabel,
-                weight = 1.0f,
+                weight = 0.90f,
                 style = KeyVisualStyle.FUNCTION,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
-                label = langLabel,
-                action = KeyActionType.LANG_TOGGLE,
-                weight = 1.0f,
+                iconRes = R.drawable.ic_key_emoji,
+                action = KeyActionType.EMOJI,
+                weight = 0.95f,
                 style = KeyVisualStyle.FUNCTION,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
                 label = spaceLabel,
                 action = KeyActionType.SPACE,
-                weight = 4.0f,
+                weight = 3.40f,
                 style = KeyVisualStyle.NORMAL,
                 feedbackZone = FeedbackManager.KeyZone.SPACE,
+            ),
+            KeySpec(
+                label = langLabel,
+                action = KeyActionType.LANG_TOGGLE,
+                weight = 0.95f,
+                style = KeyVisualStyle.FUNCTION,
+                feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
                 label = periodLabel,
@@ -189,14 +206,15 @@ object KeyboardModel {
                 action = KeyActionType.PERIOD,
                 primaryChar = '.',
                 longPressText = if (isEnglish) "..." else "……",
-                weight = 1.0f,
+                weight = 0.90f,
                 style = KeyVisualStyle.FUNCTION,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
                 label = enterLabel,
+                iconRes = enterIconRes,
                 action = KeyActionType.ENTER,
-                weight = 1.5f,
+                weight = 1.50f,
                 style = KeyVisualStyle.ENTER,
                 feedbackZone = FeedbackManager.KeyZone.ENTER,
             ),
@@ -205,7 +223,7 @@ object KeyboardModel {
         return listOf(row1, row2, row3, row4)
     }
 
-    private fun buildSymbols1Rows(enterLabel: String): List<List<KeySpec>> {
+    private fun buildSymbols1Rows(@DrawableRes enterIconRes: Int, enterLabel: String): List<List<KeySpec>> {
         val row1 = "1234567890".map { ch ->
             KeySpec(label = ch.toString(), action = KeyActionType.LITERAL, primaryChar = ch, longPressText = ch.toString())
         }
@@ -227,7 +245,7 @@ object KeyboardModel {
             }
             add(
                 KeySpec(
-                    label = "⌫",
+                    iconRes = R.drawable.ic_key_backspace,
                     action = KeyActionType.BACKSPACE,
                     weight = 1.5f,
                     style = KeyVisualStyle.FUNCTION,
@@ -239,20 +257,27 @@ object KeyboardModel {
             KeySpec(
                 label = "ABC",
                 action = KeyActionType.LAYER_ALPHA,
-                weight = 1.5f,
-                style = KeyVisualStyle.FUNCTION,
+                weight = 1.45f,
+                style = KeyVisualStyle.PILL,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
-            KeySpec(label = "，", action = KeyActionType.LITERAL, longPressText = "，", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "、", action = KeyActionType.LITERAL, longPressText = "、", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.0f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
-            KeySpec(label = "。", action = KeyActionType.LITERAL, longPressText = "。", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = enterLabel, action = KeyActionType.ENTER, weight = 1.5f, style = KeyVisualStyle.ENTER, feedbackZone = FeedbackManager.KeyZone.ENTER),
+            KeySpec(label = "，", action = KeyActionType.LITERAL, longPressText = "，", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(label = "、", action = KeyActionType.LITERAL, longPressText = "、", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.20f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
+            KeySpec(label = "。", action = KeyActionType.LITERAL, longPressText = "。", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(
+                label = enterLabel,
+                iconRes = enterIconRes,
+                action = KeyActionType.ENTER,
+                weight = 1.50f,
+                style = KeyVisualStyle.ENTER,
+                feedbackZone = FeedbackManager.KeyZone.ENTER,
+            ),
         )
         return listOf(row1, row2, row3, row4)
     }
 
-    private fun buildSymbols2Rows(enterLabel: String): List<List<KeySpec>> {
+    private fun buildSymbols2Rows(@DrawableRes enterIconRes: Int, enterLabel: String): List<List<KeySpec>> {
         val row1 = listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "Δ").map { s ->
             KeySpec(label = s, action = KeyActionType.LITERAL, longPressText = s)
         }
@@ -274,7 +299,7 @@ object KeyboardModel {
             }
             add(
                 KeySpec(
-                    label = "⌫",
+                    iconRes = R.drawable.ic_key_backspace,
                     action = KeyActionType.BACKSPACE,
                     weight = 1.5f,
                     style = KeyVisualStyle.FUNCTION,
@@ -286,15 +311,22 @@ object KeyboardModel {
             KeySpec(
                 label = "ABC",
                 action = KeyActionType.LAYER_ALPHA,
-                weight = 1.5f,
-                style = KeyVisualStyle.FUNCTION,
+                weight = 1.45f,
+                style = KeyVisualStyle.PILL,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
-            KeySpec(label = "[", action = KeyActionType.LITERAL, longPressText = "[", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "]", action = KeyActionType.LITERAL, longPressText = "]", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.0f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
-            KeySpec(label = "】", action = KeyActionType.LITERAL, longPressText = "】", weight = 1.0f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = enterLabel, action = KeyActionType.ENTER, weight = 1.5f, style = KeyVisualStyle.ENTER, feedbackZone = FeedbackManager.KeyZone.ENTER),
+            KeySpec(label = "「", action = KeyActionType.LITERAL, longPressText = "「", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(label = "」", action = KeyActionType.LITERAL, longPressText = "」", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.20f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
+            KeySpec(label = "】", action = KeyActionType.LITERAL, longPressText = "】", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
+            KeySpec(
+                label = enterLabel,
+                iconRes = enterIconRes,
+                action = KeyActionType.ENTER,
+                weight = 1.50f,
+                style = KeyVisualStyle.ENTER,
+                feedbackZone = FeedbackManager.KeyZone.ENTER,
+            ),
         )
         return listOf(row1, row2, row3, row4)
     }

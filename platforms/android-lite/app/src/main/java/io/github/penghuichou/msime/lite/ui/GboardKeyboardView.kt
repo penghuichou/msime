@@ -5,23 +5,26 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 import kotlin.math.abs
 
 /**
- * High-performance Canvas-rendered Gboard 26-key surface with:
+ * High-performance Canvas-rendered Gboard 26-key surface:
+ * - Exact Gboard proportions (252dp default height, full-capsule ?123 & Enter pills)
+ * - Uniform Material Rounded vector drawables on Shift, Backspace, Emoji, Enter
  * - Instant ACTION_DOWN haptics & SoundPool audio
- * - Material You Monet color palette
- * - Spacebar horizontal swipe cursor movement
- * - Backspace long-press repeat & swipe-left clear/delete
- * - Long-press secondary digits/symbols and smart comma long-press
+ * - Swipe-down on keys to emit corner digits/symbols (plus long-press fallback)
+ * - Spacebar horizontal swipe cursor movement & Backspace swipe-left delete
  */
 class GboardKeyboardView(
     context: Context,
@@ -47,6 +50,7 @@ class GboardKeyboardView(
     private val density = context.resources.displayMetrics.density
     private val popupPreview = KeyPopupPreview(context)
     private val handler = Handler(Looper.getMainLooper())
+    private val iconCache = HashMap<Int, Drawable>()
 
     private var palette: MonetPalette = MonetPalette.resolve(context)
     private var rows: List<List<KeySpec>> = emptyList()
@@ -71,16 +75,19 @@ class GboardKeyboardView(
     private var downX = 0f
     private var downY = 0f
     private var longPressTriggered = false
+    private var swipeDownArmed = false
     private var spaceSliding = false
     private var spaceLastStepX = 0f
     private var backspaceSwiped = false
 
     private val spaceStepPx = 12f * density
     private val backspaceSwipeThresholdPx = 44f * density
+    private val swipeDownThresholdPx = 20f * density
+    private val swipeDownCancelPx = 10f * density
 
     private val longPressRunnable = Runnable {
         val k = pressedKey ?: return@Runnable
-        if (spaceSliding || backspaceSwiped) return@Runnable
+        if (spaceSliding || backspaceSwiped || swipeDownArmed) return@Runnable
         if (k.spec.action == KeyActionType.BACKSPACE) {
             longPressTriggered = true
             startBackspaceRepeat()
@@ -129,7 +136,7 @@ class GboardKeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val baseHeightDp = 224f * (prefs.keyboardHeightPercent / 100f)
+        val baseHeightDp = 252f * (prefs.keyboardHeightPercent / 100f)
         val h = (baseHeightDp * density).toInt()
         setMeasuredDimension(w, h)
     }
@@ -144,11 +151,11 @@ class GboardKeyboardView(
             laidOutKeys = emptyList()
             return
         }
-        val padH = 3f * density
+        val padH = 3.5f * density
         val padTop = 6f * density
-        val padBottom = 8f * density
-        val keyGapH = 5f * density
-        val rowGapV = 9f * density
+        val padBottom = 6f * density
+        val keyGapH = 5.5f * density
+        val rowGapV = 10f * density
 
         val availW = w - padH * 2f
         val availH = h - padTop - padBottom
@@ -159,7 +166,6 @@ class GboardKeyboardView(
         for (r in 0 until rowCount) {
             val row = rows[r]
             val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
-            // Gboard row 2 (9 keys) has a 0.5u indent on both sides so keys match row 1's width.
             val rowIndent = if (r == 1 && row.size == 9) availW * 0.05f else 0f
             val rowAvailW = availW - rowIndent * 2f
             val top = padTop + r * (rowH + rowGapV)
@@ -190,14 +196,19 @@ class GboardKeyboardView(
         laidOutKeys = out
     }
 
+    private fun getIcon(resId: Int): Drawable? {
+        return iconCache.getOrPut(resId) {
+            ContextCompat.getDrawable(context, resId)?.mutate() ?: return null
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val normalRadius = 8f * density
-        val pillRadius = 22f * density
+        val normalRadius = 8.5f * density
 
-        labelPaint.textSize = sp(21f)
-        fnLabelPaint.textSize = sp(14.5f)
-        hintPaint.textSize = sp(9.5f)
+        labelPaint.textSize = sp(22.5f)
+        fnLabelPaint.textSize = sp(15f)
+        hintPaint.textSize = sp(10f)
 
         for (item in laidOutKeys) {
             val isPressed = item === pressedKey
@@ -205,28 +216,55 @@ class GboardKeyboardView(
             keyFillPaint.color = when (spec.style) {
                 KeyVisualStyle.NORMAL -> if (isPressed) palette.keyNormalPressedBg else palette.keyNormalBg
                 KeyVisualStyle.FUNCTION -> if (isPressed) palette.keyFnPressedBg else palette.keyFnBg
+                KeyVisualStyle.PILL -> if (isPressed) palette.keyPillPressedBg else palette.keyPillBg
                 KeyVisualStyle.ENTER -> if (isPressed) palette.keyEnterPressedBg else palette.keyEnterBg
             }
 
-            val corner = if (spec.style == KeyVisualStyle.ENTER) pillRadius else normalRadius
+            val corner = when (spec.style) {
+                KeyVisualStyle.PILL, KeyVisualStyle.ENTER -> item.drawRect.height() / 2f
+                else -> normalRadius
+            }
             canvas.drawRoundRect(item.drawRect, corner, corner, keyFillPaint)
 
-            // Subtle corner hint (digits 1-0 on top row, symbols on row 2, '缩' on comma)
+            // Corner hint (digits 1-0, symbols, or '缩' on comma)
             if (spec.hint.isNotEmpty()) {
-                hintPaint.color = palette.keyHintText
+                hintPaint.color = if (isPressed && swipeDownArmed) palette.candidateFirstText else palette.keyHintText
                 canvas.drawText(
                     spec.hint,
                     item.drawRect.right - 4.5f * density,
-                    item.drawRect.top + 11.5f * density,
+                    item.drawRect.top + 12f * density,
                     hintPaint
                 )
             }
 
-            val paint = if (spec.label.length > 1 || spec.style != KeyVisualStyle.NORMAL) fnLabelPaint else labelPaint
-            paint.color = if (spec.style == KeyVisualStyle.ENTER) palette.keyEnterFg else palette.keyText
-            val fm = paint.fontMetrics
-            val baseline = item.drawRect.centerY() - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(spec.label, item.drawRect.centerX(), baseline, paint)
+            val fgColor = when (spec.style) {
+                KeyVisualStyle.PILL -> palette.keyPillFg
+                KeyVisualStyle.ENTER -> palette.keyEnterFg
+                else -> palette.keyText
+            }
+
+            if (spec.iconRes != 0) {
+                val drawable = getIcon(spec.iconRes)
+                if (drawable != null) {
+                    val iconSize = (22f * density).toInt()
+                    val cx = item.drawRect.centerX().toInt()
+                    val cy = item.drawRect.centerY().toInt()
+                    drawable.setBounds(
+                        cx - iconSize / 2,
+                        cy - iconSize / 2,
+                        cx + iconSize / 2,
+                        cy + iconSize / 2
+                    )
+                    DrawableCompat.setTint(drawable, fgColor)
+                    drawable.draw(canvas)
+                }
+            } else if (spec.label.isNotEmpty()) {
+                val paint = if (spec.label.length > 1 || spec.style != KeyVisualStyle.NORMAL) fnLabelPaint else labelPaint
+                paint.color = fgColor
+                val fm = paint.fontMetrics
+                val baseline = item.drawRect.centerY() - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(spec.label, item.drawRect.centerX(), baseline, paint)
+            }
         }
     }
 
@@ -238,13 +276,13 @@ class GboardKeyboardView(
                 downX = event.getX(idx)
                 downY = event.getY(idx)
                 longPressTriggered = false
+                swipeDownArmed = false
                 spaceSliding = false
                 backspaceSwiped = false
 
                 val hit = findKey(downX, downY)
                 pressedKey = hit
                 if (hit != null) {
-                    // Instant ACTION_DOWN feedback — core secret of Gboard's crisp feel!
                     feedback.performFeedback(hit.spec.feedbackZone)
                     if (prefs.keyPopupEnabled &&
                         (hit.spec.action == KeyActionType.CHAR || hit.spec.action == KeyActionType.LITERAL)
@@ -268,7 +306,7 @@ class GboardKeyboardView(
                 val y = event.getY(ptrIdx)
                 val k = pressedKey ?: return true
 
-                // Gboard Spacebar swipe cursor control
+                // Spacebar swipe cursor control
                 if (k.spec.action == KeyActionType.SPACE) {
                     val totalDx = x - downX
                     if (!spaceSliding && abs(totalDx) > spaceStepPx) {
@@ -287,7 +325,7 @@ class GboardKeyboardView(
                     return true
                 }
 
-                // Gboard Backspace swipe-left gesture
+                // Backspace swipe-left delete
                 if (k.spec.action == KeyActionType.BACKSPACE && !backspaceSwiped) {
                     if (downX - x > backspaceSwipeThresholdPx) {
                         backspaceSwiped = true
@@ -299,13 +337,42 @@ class GboardKeyboardView(
                     return true
                 }
 
-                // Allow smooth finger slide across letter keys if not yet long-pressed
-                if (!longPressTriggered) {
+                // Swipe-down on letter/comma/period key to emit corner symbol/digit!
+                if (prefs.swipeDownSymbolEnabled && !longPressTriggered && k.spec.longPressText.isNotEmpty() &&
+                    (k.spec.action == KeyActionType.CHAR || k.spec.action == KeyActionType.COMMA || k.spec.action == KeyActionType.PERIOD)
+                ) {
+                    val dy = y - downY
+                    val dx = abs(x - downX)
+                    if (!swipeDownArmed && dy > swipeDownThresholdPx && dy > dx * 1.05f) {
+                        swipeDownArmed = true
+                        handler.removeCallbacks(longPressRunnable)
+                        feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
+                        if (prefs.keyPopupEnabled) {
+                            popupPreview.show(this, k.drawRect, k.spec.longPressText)
+                        }
+                        invalidate()
+                        return true
+                    } else if (swipeDownArmed && dy < swipeDownCancelPx) {
+                        swipeDownArmed = false
+                        if (prefs.keyPopupEnabled && k.spec.action == KeyActionType.CHAR) {
+                            popupPreview.show(this, k.drawRect, k.spec.label)
+                        }
+                        invalidate()
+                        return true
+                    } else if (swipeDownArmed) {
+                        return true
+                    }
+                }
+
+                // Horizontal finger slide onto adjacent letter key
+                if (!longPressTriggered && !swipeDownArmed) {
                     val movedHit = findKey(x, y)
                     if (movedHit != null && movedHit !== pressedKey &&
                         (movedHit.spec.action == KeyActionType.CHAR || movedHit.spec.action == KeyActionType.LITERAL)
                     ) {
                         pressedKey = movedHit
+                        downX = x
+                        downY = y
                         handler.removeCallbacks(longPressRunnable)
                         handler.postDelayed(longPressRunnable, 360L)
                         if (prefs.keyPopupEnabled) {
@@ -322,10 +389,16 @@ class GboardKeyboardView(
                 handler.removeCallbacks(backspaceRepeatRunnable)
                 popupPreview.dismiss()
                 val k = pressedKey
+                val wasSwipeDown = swipeDownArmed
                 pressedKey = null
+                swipeDownArmed = false
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (k != null && !longPressTriggered && !spaceSliding && !backspaceSwiped) {
-                    listener?.onKeyTap(k.spec)
+                    if (wasSwipeDown) {
+                        listener?.onKeyLongPress(k.spec)
+                    } else {
+                        listener?.onKeyTap(k.spec)
+                    }
                 }
                 invalidate()
                 return true
@@ -336,6 +409,7 @@ class GboardKeyboardView(
                 handler.removeCallbacks(backspaceRepeatRunnable)
                 popupPreview.dismiss()
                 pressedKey = null
+                swipeDownArmed = false
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 invalidate()
                 return true

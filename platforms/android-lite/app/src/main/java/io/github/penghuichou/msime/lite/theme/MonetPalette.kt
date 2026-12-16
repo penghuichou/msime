@@ -10,9 +10,8 @@ import com.google.android.material.color.MaterialColors
 import io.github.penghuichou.msime.lite.R
 
 /**
- * Resolves Gboard-aligned Material You (Monet) dynamic color tokens on Android 12+,
- * with a clean Material 3 fallback on Android 9-11. Automatically adapts to dark/light mode
- * and wallpaper changes.
+ * Resolves Pixel Gboard-faithful Material You (Monet) dynamic color tokens on Android 12+,
+ * automatically following system wallpaper and dark/light mode.
  */
 data class MonetPalette(
     val isDark: Boolean,
@@ -21,6 +20,9 @@ data class MonetPalette(
     val keyNormalPressedBg: Int,
     val keyFnBg: Int,
     val keyFnPressedBg: Int,
+    val keyPillBg: Int,
+    val keyPillPressedBg: Int,
+    val keyPillFg: Int,
     val keyEnterBg: Int,
     val keyEnterPressedBg: Int,
     val keyEnterFg: Int,
@@ -37,6 +39,11 @@ data class MonetPalette(
     val popupBg: Int,
     val popupFg: Int,
     val divider: Int,
+    val settingsBg: Int,
+    val settingsCardBg: Int,
+    val settingsTitle: Int,
+    val settingsSubtitle: Int,
+    val settingsIcon: Int,
 ) {
     companion object {
         fun resolve(baseContext: Context): MonetPalette {
@@ -46,45 +53,60 @@ data class MonetPalette(
             val nightMask = baseContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
             val isDark = nightMask == Configuration.UI_MODE_NIGHT_YES
 
+            val surface = MaterialColors.getColor(
+                themed,
+                com.google.android.material.R.attr.colorSurface,
+                if (isDark) Color.parseColor("#131314") else Color.parseColor("#F7F9FC")
+            )
+            val surfaceContainerLow = MaterialColors.getColor(
+                themed,
+                com.google.android.material.R.attr.colorSurfaceContainerLow,
+                if (isDark) Color.parseColor("#1B1C1E") else Color.parseColor("#F1F4F9")
+            )
             val surfaceContainer = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorSurfaceContainer,
-                if (isDark) Color.parseColor("#1D1F22") else Color.parseColor("#EFF2F7")
+                if (isDark) Color.parseColor("#202124") else Color.parseColor("#EAEFF6")
             )
             val surfaceLowest = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorSurfaceContainerLowest,
-                if (isDark) Color.parseColor("#121316") else Color.parseColor("#FFFFFF")
+                if (isDark) Color.parseColor("#0F1012") else Color.parseColor("#FFFFFF")
             )
             val surfaceHigh = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorSurfaceContainerHigh,
-                if (isDark) Color.parseColor("#2B2E33") else Color.parseColor("#E3E8F0")
+                if (isDark) Color.parseColor("#2D2F33") else Color.parseColor("#E2E8F0")
             )
             val surfaceHighest = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorSurfaceContainerHighest,
-                if (isDark) Color.parseColor("#363A40") else Color.parseColor("#D8DFE9")
+                if (isDark) Color.parseColor("#383B40") else Color.parseColor("#D6DFEB")
             )
             val secondaryContainer = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorSecondaryContainer,
-                if (isDark) Color.parseColor("#394452") else Color.parseColor("#D6E3F5")
+                if (isDark) Color.parseColor("#3B424D") else Color.parseColor("#D3E3FD")
             )
             val onSecondaryContainer = MaterialColors.getColor(
                 themed,
                 com.google.android.material.R.attr.colorOnSecondaryContainer,
-                if (isDark) Color.parseColor("#E1EBF8") else Color.parseColor("#162A42")
+                if (isDark) Color.parseColor("#E3E8F0") else Color.parseColor("#041E49")
+            )
+            val primaryContainer = MaterialColors.getColor(
+                themed,
+                com.google.android.material.R.attr.colorPrimaryContainer,
+                if (isDark) Color.parseColor("#3C4759") else Color.parseColor("#C2E7FF")
+            )
+            val onPrimaryContainer = MaterialColors.getColor(
+                themed,
+                com.google.android.material.R.attr.colorOnPrimaryContainer,
+                if (isDark) Color.parseColor("#E2ECF8") else Color.parseColor("#001D35")
             )
             val primary = MaterialColors.getColor(
                 themed,
                 androidx.appcompat.R.attr.colorPrimary,
                 if (isDark) Color.parseColor("#A8C7FA") else Color.parseColor("#0B57D0")
-            )
-            val onPrimary = MaterialColors.getColor(
-                themed,
-                com.google.android.material.R.attr.colorOnPrimary,
-                if (isDark) Color.parseColor("#062E6F") else Color.parseColor("#FFFFFF")
             )
             val onSurface = MaterialColors.getColor(
                 themed,
@@ -97,42 +119,59 @@ data class MonetPalette(
                 if (isDark) Color.parseColor("#AEB4BE") else Color.parseColor("#5E636B")
             )
 
-            // Gboard Material You color mapping:
-            // Light mode: crisp white keys on tinted Monet container; tinted modifier keys; primary pill Enter.
-            // Dark mode: elevated neutral keys on dark Monet container; deeper tinted modifiers; primary pill Enter.
+            // Pixel Gboard dark & light tonal hierarchy:
+            // Dark mode uses calm tonal Monet surfaces (avoiding glaring bright Enter pill).
+            val kbBg = if (isDark) surfaceContainerLow else surfaceContainer
             val keyNormal = if (isDark) surfaceHigh else surfaceLowest
             val keyNormalPressed = if (isDark) {
-                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.14f)
+                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.16f)
             } else {
                 ColorUtils.blendARGB(surfaceLowest, primary, 0.14f)
             }
-            val keyFn = secondaryContainer
-            val keyFnPressed = ColorUtils.blendARGB(secondaryContainer, onSecondaryContainer, 0.18f)
-            val keyEnterPressed = ColorUtils.blendARGB(primary, onPrimary, 0.18f)
+            val keyFn = if (isDark) {
+                ColorUtils.blendARGB(surfaceHighest, secondaryContainer, 0.35f)
+            } else {
+                secondaryContainer
+            }
+            val keyFnPressed = ColorUtils.blendARGB(keyFn, onSurface, 0.18f)
+
+            val keyPill = if (isDark) secondaryContainer else secondaryContainer
+            val keyPillPressed = ColorUtils.blendARGB(keyPill, onSecondaryContainer, 0.18f)
+
+            val keyEnter = if (isDark) primaryContainer else primaryContainer
+            val keyEnterPressed = ColorUtils.blendARGB(keyEnter, onPrimaryContainer, 0.20f)
 
             return MonetPalette(
                 isDark = isDark,
-                keyboardBg = surfaceContainer,
+                keyboardBg = kbBg,
                 keyNormalBg = keyNormal,
                 keyNormalPressedBg = keyNormalPressed,
                 keyFnBg = keyFn,
                 keyFnPressedBg = keyFnPressed,
-                keyEnterBg = primary,
+                keyPillBg = keyPill,
+                keyPillPressedBg = keyPillPressed,
+                keyPillFg = onSecondaryContainer,
+                keyEnterBg = keyEnter,
                 keyEnterPressedBg = keyEnterPressed,
-                keyEnterFg = onPrimary,
+                keyEnterFg = onPrimaryContainer,
                 keyText = onSurface,
-                keyHintText = ColorUtils.setAlphaComponent(onSurfaceVariant, 175),
+                keyHintText = ColorUtils.setAlphaComponent(onSurfaceVariant, 180),
                 toolbarIcon = onSurfaceVariant,
                 candidateText = onSurface,
                 candidateFirstText = primary,
                 candidateAnnotationText = ColorUtils.setAlphaComponent(onSurfaceVariant, 185),
                 chipActiveBg = secondaryContainer,
                 chipActiveFg = onSecondaryContainer,
-                chipInactiveBg = ColorUtils.setAlphaComponent(surfaceHighest, 150),
+                chipInactiveBg = ColorUtils.setAlphaComponent(surfaceHighest, 145),
                 chipInactiveFg = onSurfaceVariant,
                 popupBg = secondaryContainer,
                 popupFg = onSecondaryContainer,
-                divider = ColorUtils.setAlphaComponent(onSurfaceVariant, 45),
+                divider = ColorUtils.setAlphaComponent(onSurfaceVariant, 42),
+                settingsBg = surface,
+                settingsCardBg = surfaceContainer,
+                settingsTitle = onSurface,
+                settingsSubtitle = onSurfaceVariant,
+                settingsIcon = onSurfaceVariant,
             )
         }
     }

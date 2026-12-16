@@ -2,8 +2,10 @@ package io.github.penghuichou.msime.lite.ime
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -19,6 +21,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.AssetExtractor
 import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.engine.EngineCommands
@@ -30,6 +36,7 @@ import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.settings.SettingsActivity
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 import io.github.penghuichou.msime.lite.ui.CandidateBarView
+import io.github.penghuichou.msime.lite.ui.EmojiPanelView
 import io.github.penghuichou.msime.lite.ui.GboardKeyboardView
 import io.github.penghuichou.msime.lite.ui.KeyActionType
 import io.github.penghuichou.msime.lite.ui.KeySpec
@@ -40,10 +47,11 @@ import java.util.concurrent.Executors
 
 /**
  * MSIME Lite InputMethodService:
+ * - Full Android 15 Edge-to-Edge navigation bar inset support (zero overlap with system bottom controls)
  * - Direct Rust msime-engine (Quanpin + Xiaohe Shuangpin + Xiaohe/Ziranma helpcodes)
- * - Material You Monet dynamic theming
- * - Gboard 26-key layout, gestures, ACTION_DOWN haptics & SoundPool audio
- * - Smart comma 4-code narrowing ('/') + long-press comma fallback
+ * - Pixel Gboard Material You Monet theming, 252dp layout, vector icons, swipe-down symbols, emoji panel
+ * - Strong Pixel-calibrated ACTION_DOWN haptics & SoundPool audio
+ * - Smart comma 4-code narrowing ('/') + swipe-down/long-press comma fallback
  * - One-tap Google Voice Typing integration
  */
 class MsimeLiteService : InputMethodService() {
@@ -56,6 +64,7 @@ class MsimeLiteService : InputMethodService() {
     private var candidateBar: CandidateBarView? = null
     private var bodyFrame: FrameLayout? = null
     private var keyboardView: GboardKeyboardView? = null
+    private var emojiPanel: EmojiPanelView? = null
     private var expandedDrawer: ScrollView? = null
     private var expandedGrid: GridLayout? = null
 
@@ -69,6 +78,7 @@ class MsimeLiteService : InputMethodService() {
     private var currentLayer = KeyboardLayer.ALPHA_ZH
     private var lastAlphaLayer = KeyboardLayer.ALPHA_ZH
     private var shifted = false
+    private var emojiOpen = false
     private var expandedCandidates = false
     private var currentState = EngineState()
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
@@ -95,9 +105,22 @@ class MsimeLiteService : InputMethodService() {
         palette = MonetPalette.resolve(this)
         val density = resources.displayMetrics.density
 
+        configureEdgeToEdgeWindow()
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.keyboardBg)
+        }
+
+        // Critical Android 15 (API 35) Edge-to-Edge fix:
+        // Reserve exact bottom navigationBar inset so system hide (⌄) and globe (🌐)
+        // buttons sit cleanly below our bottom row inside our Monet background!
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val nav = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(nav.left, 0, nav.right, nav.bottom)
+            insets
         }
 
         val topBar = CandidateBarView(this).apply {
@@ -149,6 +172,7 @@ class MsimeLiteService : InputMethodService() {
 
                 override fun onVoiceClick() {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    setEmojiPanelOpen(false)
                     commitPendingBeforeAction()
                     VoiceInputLauncher.launch(this@MsimeLiteService)
                 }
@@ -160,11 +184,6 @@ class MsimeLiteService : InputMethodService() {
                     }
                     startActivity(intent)
                 }
-
-                override fun onHideKeyboardClick() {
-                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    requestHideSelf(0)
-                }
             }
         }
 
@@ -175,6 +194,25 @@ class MsimeLiteService : InputMethodService() {
                 override fun onKeyLongPress(key: KeySpec) = handleKeyLongPress(key)
                 override fun onSpaceCursorMove(deltaSteps: Int) = handleSpaceCursorMove(deltaSteps)
                 override fun onBackspaceSwipeLeft() = handleBackspaceSwipeLeft()
+            }
+        }
+
+        val emoji = EmojiPanelView(this, prefs, feedback).apply {
+            visibility = View.GONE
+            applyPalette(palette)
+            listener = object : EmojiPanelView.Listener {
+                override fun onEmojiSelected(emoji: String) {
+                    commitPendingBeforeAction()
+                    currentInputConnection?.commitText(emoji, 1)
+                }
+
+                override fun onEmojiBackspace() {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                }
+
+                override fun onCloseEmojiPanel() {
+                    setEmojiPanelOpen(false)
+                }
             }
         }
 
@@ -190,6 +228,7 @@ class MsimeLiteService : InputMethodService() {
 
         val frame = FrameLayout(this).apply {
             addView(kb, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(emoji, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(drawer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
 
@@ -200,11 +239,24 @@ class MsimeLiteService : InputMethodService() {
         candidateBar = topBar
         bodyFrame = frame
         keyboardView = kb
+        emojiPanel = emoji
         expandedDrawer = drawer
         expandedGrid = grid
 
         refreshKeyboardRows()
+        ViewCompat.requestApplyInsets(root)
         return root
+    }
+
+    private fun configureEdgeToEdgeWindow() {
+        val w = window?.window ?: return
+        WindowCompat.setDecorFitsSystemWindows(w, false)
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            w.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightNavigationBars = !palette.isDark
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -231,6 +283,7 @@ class MsimeLiteService : InputMethodService() {
         currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shifted = false
+        setEmojiPanelOpen(false)
         setCandidateDrawerExpanded(false)
 
         syncConfigIfChanged()
@@ -243,10 +296,12 @@ class MsimeLiteService : InputMethodService() {
         keyboardView?.requestLayout()
         refreshKeyboardRows()
         candidateBar?.updateToolbarState(prefs.scheme, prefs.helpcodeEnabled, prefs.directHelpcode)
+        rootLayout?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        setEmojiPanelOpen(false)
         setCandidateDrawerExpanded(false)
         if (engineReady) {
             engineExecutor.execute {
@@ -264,11 +319,12 @@ class MsimeLiteService : InputMethodService() {
 
     private fun applyLatestPalette() {
         palette = MonetPalette.resolve(this)
+        configureEdgeToEdgeWindow()
         rootLayout?.setBackgroundColor(palette.keyboardBg)
         candidateBar?.applyPalette(palette)
         keyboardView?.applyPalette(palette)
+        emojiPanel?.applyPalette(palette)
         expandedDrawer?.setBackgroundColor(palette.keyboardBg)
-        window?.window?.navigationBarColor = palette.keyboardBg
     }
 
     private fun bootstrapEngineAsync() {
@@ -379,6 +435,7 @@ class MsimeLiteService : InputMethodService() {
                     lastAlphaLayer = currentLayer
                 }
                 setCandidateDrawerExpanded(false)
+                setEmojiPanelOpen(false)
                 currentLayer = KeyboardLayer.SYMBOLS_1
                 refreshKeyboardRows()
             }
@@ -391,6 +448,12 @@ class MsimeLiteService : InputMethodService() {
             KeyActionType.LAYER_ALPHA -> {
                 currentLayer = lastAlphaLayer
                 refreshKeyboardRows()
+            }
+
+            KeyActionType.EMOJI -> {
+                commitPendingBeforeAction()
+                setCandidateDrawerExpanded(false)
+                setEmojiPanelOpen(true)
             }
 
             KeyActionType.LANG_TOGGLE -> {
@@ -439,13 +502,6 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
-    /**
-     * Smart comma behavior:
-     * - Idle: emits '，' (or ',' in English).
-     * - Composing + Shuangpin + Direct Helpcode + Comma Narrowing ON:
-     *   maps comma directly to msime-engine's native '/' (DIRECT_HELPCODE_SLASH) for 4-code narrowing!
-     * - Otherwise while composing: commits top candidate + '，'.
-     */
     private fun handleCommaTap() {
         if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
             currentInputConnection?.commitText(",", 1)
@@ -466,7 +522,6 @@ class MsimeLiteService : InputMethodService() {
 
     private fun handleKeyLongPress(key: KeySpec) {
         if (key.action == KeyActionType.COMMA && currentLayer == KeyboardLayer.ALPHA_ZH && engineReady) {
-            // Long-press comma while composing: commit top candidate + Chinese comma '，'
             runEngine { NativeEngine.inputPunctuation(',') }
             return
         }
@@ -499,13 +554,11 @@ class MsimeLiteService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(24, 0)?.toString().orEmpty()
         if (before.isEmpty()) return
-        // Delete trailing word/clause segment
-        var delLen = 1
         val last = before.last()
-        if (last.isLetterOrDigit()) {
-            delLen = before.takeLastWhile { it.isLetterOrDigit() }.length.coerceAtMost(16)
+        val delLen = if (last.isLetterOrDigit()) {
+            before.takeLastWhile { it.isLetterOrDigit() }.length.coerceAtMost(16)
         } else {
-            delLen = before.length.coerceAtMost(4)
+            before.length.coerceAtMost(4)
         }
         ic.deleteSurroundingText(delLen, 0)
     }
@@ -544,11 +597,20 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
+    private fun setEmojiPanelOpen(open: Boolean) {
+        emojiOpen = open
+        if (open) {
+            emojiPanel?.refreshRecent()
+        }
+        emojiPanel?.visibility = if (open) View.VISIBLE else View.GONE
+        keyboardView?.visibility = if (open || expandedCandidates) View.INVISIBLE else View.VISIBLE
+    }
+
     private fun setCandidateDrawerExpanded(expand: Boolean) {
         expandedCandidates = expand && currentState.candidates.isNotEmpty()
         candidateBar?.setExpanded(expandedCandidates)
         expandedDrawer?.visibility = if (expandedCandidates) View.VISIBLE else View.GONE
-        keyboardView?.visibility = if (expandedCandidates) View.INVISIBLE else View.VISIBLE
+        keyboardView?.visibility = if (expandedCandidates || emojiOpen) View.INVISIBLE else View.VISIBLE
         if (expandedCandidates) {
             populateExpandedDrawer(currentState.candidates)
         }
@@ -595,13 +657,13 @@ class MsimeLiteService : InputMethodService() {
             KeyboardLayer.ALPHA_EN -> "English"
             else -> if (prefs.scheme == LitePrefs.SCHEME_QUANPIN) "全拼" else "小鹤"
         }
-        val enterLabel = when (currentImeAction) {
-            EditorInfo.IME_ACTION_SEARCH -> "搜索"
-            EditorInfo.IME_ACTION_SEND -> "发送"
-            EditorInfo.IME_ACTION_GO -> "前往"
-            EditorInfo.IME_ACTION_DONE -> "完成"
-            EditorInfo.IME_ACTION_NEXT -> "下一项"
-            else -> "↵"
+        val (enterIconRes, enterLabel) = when (currentImeAction) {
+            EditorInfo.IME_ACTION_SEARCH -> R.drawable.ic_key_search to ""
+            EditorInfo.IME_ACTION_SEND -> R.drawable.ic_key_send to ""
+            EditorInfo.IME_ACTION_DONE -> R.drawable.ic_key_done to ""
+            EditorInfo.IME_ACTION_GO -> 0 to "前往"
+            EditorInfo.IME_ACTION_NEXT -> 0 to "下一项"
+            else -> R.drawable.ic_key_enter to ""
         }
         val showCommaNarrowHint = currentLayer == KeyboardLayer.ALPHA_ZH &&
             prefs.scheme == LitePrefs.SCHEME_SHUANGPIN &&
@@ -614,6 +676,7 @@ class MsimeLiteService : InputMethodService() {
                 layer = currentLayer,
                 shifted = shifted,
                 spaceLabel = spaceLabel,
+                enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
                 commaNarrowingHint = showCommaNarrowHint,
             )

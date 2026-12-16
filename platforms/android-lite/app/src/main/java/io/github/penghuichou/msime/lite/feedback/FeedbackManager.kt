@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -15,11 +16,12 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 /**
- * Gboard-inspired low-latency tactile & acoustic feedback triggered on ACTION_DOWN:
- * - Haptics: Android 11+ VibrationEffect.Composition PRIMITIVE_TICK / PRIMITIVE_LOW_TICK
- *   with differentiated amplitude per key zone.
- * - Sound: Low-latency SoundPool playing 4 synthesized crisp key transient clicks
- *   (letter, space, backspace, enter) with zero external audio asset overhead.
+ * Gboard-aligned tactile & acoustic feedback triggered on ACTION_DOWN:
+ * - Android 13+ (API 33+): uses VibrationAttributes.USAGE_TOUCH so the system haptics
+ *   pipeline treats IME clicks with full tactile priority (fixes weak/suppressed haptics on Pixel!).
+ * - Uses PRIMITIVE_CLICK (crisp mechanical snap on Pixel X-axis linear motors) with a strong,
+ *   responsive strength curve plus differentiated amplitudes per key zone.
+ * - SoundPool plays 4 short synthesized tactile transients with sub-10ms latency.
  */
 class FeedbackManager(context: Context, private val prefs: LitePrefs) {
 
@@ -40,13 +42,22 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
         appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
+    private val supportsPrimitiveClick: Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            vibrator?.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) == true
+
     private val supportsPrimitiveTick: Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             vibrator?.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK) == true
 
-    private val supportsPrimitiveLowTick: Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            vibrator?.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK) == true
+    private val touchVibrationAttributes: VibrationAttributes? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_TOUCH)
+                .build()
+        } else {
+            null
+        }
 
     private val soundPool: SoundPool
     private val soundIds = HashMap<KeyZone, Int>()
@@ -73,46 +84,69 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
         }
     }
 
+    private fun vibrateWithTouchAttrs(v: Vibrator, effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && touchVibrationAttributes != null) {
+            v.vibrate(effect, touchVibrationAttributes)
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(effect)
+        }
+    }
+
     private fun triggerHaptic(zone: KeyZone) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
-        val userScale = prefs.hapticsStrength / 100f
+        val strength = prefs.hapticsStrength / 100f
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitiveTick) {
-            val (primitive, baseScale) = when (zone) {
-                KeyZone.LETTER -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.42f
-                KeyZone.SPACE -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.56f
-                KeyZone.BACKSPACE -> (if (supportsPrimitiveLowTick) VibrationEffect.Composition.PRIMITIVE_LOW_TICK else VibrationEffect.Composition.PRIMITIVE_TICK) to 0.62f
-                KeyZone.MODIFIER -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.52f
-                KeyZone.ENTER -> VibrationEffect.Composition.PRIMITIVE_TICK to 0.72f
-                KeyZone.SLIDE_TICK -> (if (supportsPrimitiveLowTick) VibrationEffect.Composition.PRIMITIVE_LOW_TICK else VibrationEffect.Composition.PRIMITIVE_TICK) to 0.28f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (supportsPrimitiveClick || supportsPrimitiveTick)) {
+            // Slide ticks use light PRIMITIVE_TICK; normal keystrokes use fuller PRIMITIVE_CLICK
+            if (zone == KeyZone.SLIDE_TICK && supportsPrimitiveTick) {
+                val scale = (0.35f + 0.45f * strength).coerceIn(0.20f, 0.85f)
+                val effect = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, scale)
+                    .compose()
+                vibrateWithTouchAttrs(v, effect)
+                return
             }
-            val finalScale = (baseScale * userScale).coerceIn(0.08f, 1.0f)
-            val effect = VibrationEffect.startComposition()
+
+            val primitive = if (supportsPrimitiveClick) {
+                VibrationEffect.Composition.PRIMITIVE_CLICK
+            } else {
+                VibrationEffect.Composition.PRIMITIVE_TICK
+            }
+
+            // Generous tactile curve calibrated for Pixel X-axis linear motors:
+            // At default 65%: letter ~0.78, enter/backspace ~0.92; at 100%: full 1.0 crisp snap.
+            val zoneBias = when (zone) {
+                KeyZone.LETTER -> 0.0f
+                KeyZone.SPACE -> 0.08f
+                KeyZone.MODIFIER -> 0.06f
+                KeyZone.BACKSPACE -> 0.14f
+                KeyZone.ENTER -> 0.18f
+                KeyZone.SLIDE_TICK -> -0.25f
+            }
+            val finalScale = (0.35f + 0.65f * strength + zoneBias).coerceIn(0.25f, 1.0f)
+
+            val comp = VibrationEffect.startComposition()
                 .addPrimitive(primitive, finalScale)
-                .compose()
-            v.vibrate(effect)
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val predefined = when (zone) {
-                KeyZone.SLIDE_TICK -> VibrationEffect.EFFECT_TICK
-                KeyZone.ENTER, KeyZone.BACKSPACE -> VibrationEffect.EFFECT_CLICK
-                else -> VibrationEffect.EFFECT_TICK
+            // When user cranks strength near maximum (>= 85%), add a micro follow-up pulse on heavy keys
+            if (prefs.hapticsStrength >= 85 && (zone == KeyZone.ENTER || zone == KeyZone.BACKSPACE)) {
+                comp.addPrimitive(primitive, 0.55f, 8)
             }
-            v.vibrate(VibrationEffect.createPredefined(predefined))
+            vibrateWithTouchAttrs(v, comp.compose())
             return
         }
 
-        val durationMs = when (zone) {
-            KeyZone.SLIDE_TICK -> 4L
-            KeyZone.LETTER -> 7L
-            KeyZone.SPACE, KeyZone.MODIFIER -> 9L
-            KeyZone.BACKSPACE, KeyZone.ENTER -> 11L
+        // Fallback for older devices without primitive support
+        val baseMs = when (zone) {
+            KeyZone.SLIDE_TICK -> 6L
+            KeyZone.LETTER -> 12L
+            KeyZone.SPACE, KeyZone.MODIFIER -> 15L
+            KeyZone.BACKSPACE, KeyZone.ENTER -> 18L
         }
-        val amp = (140 * userScale).toInt().coerceIn(20, 255)
-        v.vibrate(VibrationEffect.createOneShot(durationMs, amp))
+        val durationMs = (baseMs * (0.65f + 0.65f * strength)).toLong().coerceIn(5L, 30L)
+        val amp = (110 + 145 * strength).toInt().coerceIn(80, 255)
+        vibrateWithTouchAttrs(v, VibrationEffect.createOneShot(durationMs, amp))
     }
 
     private fun triggerSound(zone: KeyZone) {
@@ -130,12 +164,8 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
         soundPool.play(id, vol, vol, 1, 0, rate)
     }
 
-    /**
-     * Synthesizes crisp, short damped-transient tactile clicks into cache WAV files
-     * so SoundPool plays them with sub-10ms latency without bundling proprietary audio.
-     */
     private fun loadSynthesizedSounds() {
-        val dir = File(appContext.cacheDir, "msime_key_clicks").apply { mkdirs() }
+        val dir = File(appContext.cacheDir, "msime_key_clicks_v2").apply { mkdirs() }
         val specs = mapOf(
             KeyZone.LETTER to Triple(1180.0, 420.0, 12),
             KeyZone.SPACE to Triple(760.0, 260.0, 16),
@@ -160,7 +190,6 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
         val pcm = ByteArray(numSamples * 2)
         for (i in 0 until numSamples) {
             val t = i.toDouble() / sampleRate
-            // Sharp wood/keycap transient: fast attack (~0.5ms), exponential decay
             val attack = (i / 18.0).coerceAtMost(1.0)
             val envHigh = exp(-t * 420.0)
             val envLow = exp(-t * 210.0)
@@ -180,9 +209,9 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
             out.writeIntLE(fileSize)
             out.write("WAVE".toByteArray())
             out.write("fmt ".toByteArray())
-            out.writeIntLE(16) // PCM chunk size
-            out.writeShortLE(1) // PCM format
-            out.writeShortLE(1) // mono
+            out.writeIntLE(16)
+            out.writeShortLE(1)
+            out.writeShortLE(1)
             out.writeIntLE(sampleRate)
             out.writeIntLE(sampleRate * 2)
             out.writeShortLE(2)

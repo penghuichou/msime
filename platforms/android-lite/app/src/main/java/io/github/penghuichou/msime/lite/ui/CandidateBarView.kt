@@ -12,15 +12,18 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.DrawableRes
+import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 
 /**
- * Gboard-style top bar:
- * - Idle mode: quick scheme toggle (双/全), direct helpcode toggle (辅), Google Voice mic, Settings, Hide.
- * - Composing mode: compact preedit strip + horizontally scrollable candidates with optional helpcode annotations + expand arrow.
+ * Pixel Gboard-style 46dp top bar with uniform Material Rounded vector icons:
+ * - Idle mode: left scheme & direct-helpcode pills, flexible spacer, right Settings & circular Mic button.
+ * - Composing mode: compact preedit line + horizontally scrollable candidates + vector expand chevron.
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
 
@@ -32,7 +35,6 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         fun onToggleDirectHelpcode()
         fun onVoiceClick()
         fun onSettingsClick()
-        fun onHideKeyboardClick()
     }
 
     var listener: Listener? = null
@@ -50,20 +52,20 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private val toolbarRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), 0, dp(8), 0)
+        setPadding(dp(10), 0, dp(10), 0)
     }
 
     private val statusTextView = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(4), 0, dp(4), 0)
         visibility = View.GONE
     }
 
     private val schemeChip = createChip("小鹤") { listener?.onToggleScheme() }
-    private val helpcodeChip = createChip("直辅") { listener?.onToggleDirectHelpcode() }
-    private val voiceBtn = createToolbarButton("🎙") { listener?.onVoiceClick() }
-    private val settingsBtn = createToolbarButton("⚙") { listener?.onSettingsClick() }
-    private val hideBtn = createToolbarButton("⌄") { listener?.onHideKeyboardClick() }
+    private val helpcodeChip = createChip("直辅 开") { listener?.onToggleDirectHelpcode() }
+    private val settingsBtn = createToolbarIcon(R.drawable.ic_toolbar_settings) { listener?.onSettingsClick() }
+    private val voiceBtn = createToolbarIcon(R.drawable.ic_toolbar_mic) { listener?.onVoiceClick() }
 
     private val candidateRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -82,37 +84,40 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         setPadding(dp(6), 0, dp(6), 0)
     }
 
-    private val expandBtn = createToolbarButton("⌄") { listener?.onToggleExpandCandidates() }
+    private val expandBtn = createToolbarIcon(R.drawable.ic_toolbar_chevron_down) {
+        listener?.onToggleExpandCandidates()
+    }
 
     private var expanded = false
-    private var currentScheme = "shuangpin"
     private var directHelpcodeOn = true
 
     init {
         orientation = VERTICAL
         addView(preeditView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Build toolbar row
+        // Toolbar row: left chips + status + permanent flexible spacer + right settings & mic pill (Gboard style)
         toolbarRow.addView(schemeChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(8)
         })
         toolbarRow.addView(helpcodeChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
             marginEnd = dp(8)
         })
-        toolbarRow.addView(statusTextView, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
-        toolbarRow.addView(voiceBtn, LayoutParams(dp(40), dp(36)))
-        toolbarRow.addView(settingsBtn, LayoutParams(dp(40), dp(36)))
-        toolbarRow.addView(hideBtn, LayoutParams(dp(38), dp(36)))
-        addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        toolbarRow.addView(statusTextView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        toolbarRow.addView(View(context), LayoutParams(0, 1, 1f))
+        toolbarRow.addView(settingsBtn, LayoutParams(dp(38), dp(36)).apply {
+            marginEnd = dp(6)
+        })
+        toolbarRow.addView(voiceBtn, LayoutParams(dp(36), dp(36)))
+        addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
 
-        // Build candidate row
+        // Candidate row
         candidateScroll.addView(
             candidateContainer,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        candidateRow.addView(candidateScroll, LayoutParams(0, dp(42), 1f))
-        candidateRow.addView(expandBtn, LayoutParams(dp(40), dp(42)))
-        addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        candidateRow.addView(candidateScroll, LayoutParams(0, dp(46), 1f))
+        candidateRow.addView(expandBtn, LayoutParams(dp(42), dp(46)))
+        addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
 
         applyPalette(palette)
     }
@@ -124,14 +129,14 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(dp(11), 0, dp(11), 0)
+        setPadding(dp(12), 0, dp(12), 0)
         setOnClickListener { onClick() }
     }
 
-    private fun createToolbarButton(symbol: String, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = symbol
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+    private fun createToolbarIcon(@DrawableRes iconRes: Int, onClick: () -> Unit): ImageView = ImageView(context).apply {
+        setImageResource(iconRes)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(8), dp(8), dp(8), dp(8))
         setOnClickListener { onClick() }
     }
 
@@ -140,16 +145,23 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         setBackgroundColor(newPalette.keyboardBg)
         preeditView.setTextColor(newPalette.candidateFirstText)
         statusTextView.setTextColor(newPalette.toolbarIcon)
-        voiceBtn.setTextColor(newPalette.toolbarIcon)
-        settingsBtn.setTextColor(newPalette.toolbarIcon)
-        hideBtn.setTextColor(newPalette.toolbarIcon)
-        expandBtn.setTextColor(newPalette.toolbarIcon)
+
+        settingsBtn.setColorFilter(newPalette.toolbarIcon)
+        expandBtn.setColorFilter(newPalette.toolbarIcon)
+
+        // Match Gboard's circular tonal container behind the right-aligned mic icon
+        voiceBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(newPalette.keyFnBg)
+        }
+        voiceBtn.setColorFilter(newPalette.keyText)
+
         updateChipVisuals()
     }
 
     fun setStatusMessage(msg: String?) {
         if (msg.isNullOrEmpty()) {
-            statusTextView.visibility = View.INVISIBLE
+            statusTextView.visibility = View.GONE
             statusTextView.text = ""
         } else {
             statusTextView.visibility = View.VISIBLE
@@ -158,7 +170,6 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     }
 
     fun updateToolbarState(scheme: String, helpcodeEnabled: Boolean, directHelpcode: Boolean) {
-        currentScheme = scheme
         directHelpcodeOn = helpcodeEnabled && directHelpcode
         schemeChip.text = if (scheme == "quanpin") "全拼" else "小鹤"
         helpcodeChip.text = if (directHelpcodeOn) "直辅 开" else "直辅 关"
@@ -181,7 +192,9 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
     fun setExpanded(isExpanded: Boolean) {
         expanded = isExpanded
-        expandBtn.text = if (isExpanded) "⌃" else "⌄"
+        expandBtn.setImageResource(
+            if (isExpanded) R.drawable.ic_toolbar_chevron_up else R.drawable.ic_toolbar_chevron_down
+        )
     }
 
     fun updateCandidates(preedit: String, candidates: List<CandidateItem>) {
@@ -212,7 +225,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             val tv = TextView(context).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(12), dp(4), dp(12), dp(4))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
                 typeface = if (pos == 0) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
 
                 val ssb = SpannableStringBuilder(item.word)
