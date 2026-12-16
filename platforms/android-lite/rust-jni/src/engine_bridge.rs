@@ -17,9 +17,12 @@ const MAX_CANDIDATES: usize = 48;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiteConfig {
-    /// "shuangpin" (小鹤双拼) or "quanpin" (全拼)
+    /// "shuangpin" (双拼) or "quanpin" (全拼)
     #[serde(default = "default_scheme")]
     pub scheme: String,
+    /// "xiaohe" (小鹤双拼) or "ziranma" (自然码双拼)
+    #[serde(default = "default_shuangpin_profile")]
+    pub shuangpin_profile: String,
     /// Master switch for auxiliary codes (辅助码总开关)
     #[serde(default = "default_true")]
     pub helpcode_enabled: bool,
@@ -55,6 +58,9 @@ pub struct LiteConfig {
 fn default_scheme() -> String {
     "shuangpin".to_owned()
 }
+fn default_shuangpin_profile() -> String {
+    "xiaohe".to_owned()
+}
 fn default_helpcode_schema() -> String {
     "xiaohe".to_owned()
 }
@@ -66,6 +72,7 @@ impl Default for LiteConfig {
     fn default() -> Self {
         Self {
             scheme: default_scheme(),
+            shuangpin_profile: default_shuangpin_profile(),
             helpcode_enabled: true,
             helpcode_schema: default_helpcode_schema(),
             direct_helpcode: true,
@@ -170,8 +177,10 @@ impl EngineManager {
             "quanpin" => SchemeType::Quanpin,
             _ => SchemeType::Shuangpin,
         };
-        // Only Xiaohe Shuangpin + Quanpin are included in MSIME Lite.
-        opts.shuangpin_profile = ShuangpinProfileKind::Xiaohe;
+        opts.shuangpin_profile = match cfg.shuangpin_profile.as_str() {
+            "ziranma" => ShuangpinProfileKind::Ziranma,
+            _ => ShuangpinProfileKind::Xiaohe,
+        };
         opts.shuangpin_preedit_uses_raw = cfg.shuangpin_preedit_raw;
         opts.shuangpin_preedit_separated = true;
 

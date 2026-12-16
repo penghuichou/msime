@@ -12,14 +12,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 
 /**
- * Clean Material You Monet emoji picker panel matching Gboard's keyboard footprint.
+ * Fixed-height Gboard-style Material You emoji picker that scrolls cleanly inside the keyboard footprint.
  */
 class EmojiPanelView(
     context: Context,
@@ -42,21 +41,22 @@ class EmojiPanelView(
     private val tabContainer = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), dp(4), dp(8), dp(4))
+        setPadding(dp(8), dp(2), dp(8), dp(2))
     }
 
     private val emojiGrid = GridLayout(context).apply {
-        columnCount = 7
-        setPadding(dp(6), dp(4), dp(6), dp(8))
+        columnCount = 8
+        setPadding(dp(6), dp(2), dp(6), dp(6))
     }
 
     private val scrollView = ScrollView(context).apply {
         overScrollMode = OVER_SCROLL_NEVER
+        isVerticalScrollBarEnabled = true
         addView(emojiGrid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    private val abcBtn = TextView(context).apply {
-        text = "ABC"
+    private val backBtn = TextView(context).apply {
+        text = "返回"
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -84,78 +84,78 @@ class EmojiPanelView(
         Category(
             "笑脸",
             listOf(
-                "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇", "🥰", "😍",
-                "🤩", "😘", "😗", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🫡",
-                "🤐", "🤨", "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴",
-                "😷", "🤒", "🤕", "🤢", "🤮", "🤧", "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "😎",
-                "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳", "🥺", "🥹", "😦", "😧", "😨",
-                "😰", "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡",
-                "😠", "🤬", "😈", "💀", "💩", "🤡", "👻", "👽", "🤖", "🙈", "🙉", "🙊"
+                "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇", "🥰", "😍", "🤩", "😘",
+                "😗", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🫡", "🤐", "🤨", "😐", "😑",
+                "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🤧",
+                "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲",
+                "😳", "🥺", "🥹", "😦", "😧", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓", "😩",
+                "😫", "🥱", "😤", "😡", "😠", "🤬", "😈", "💀", "💩", "🤡", "👻", "👽", "🤖", "🙈", "🙉", "🙊"
             )
         ),
         Category(
             "手势",
             listOf(
-                "👋", "🤚", "🖐️", "✋", "🖖", "👌", "🤌", "🤏", "✌️", "🤞", "🫰", "🤟", "🤘", "🤙",
-                "👈", "👉", "👆", "👇", "☝️", "👍", "👎", "✊", "👊", "🤛", "🤜", "👏", "🙌", "🫶",
-                "👐", "🤲", "🤝", "🙏", "✍️", "💅", "💪", "🦵", "👀", "👁️", "🧠", "🫀", "🗣️", "👤"
+                "👋", "🤚", "🖐️", "✋", "🖖", "👌", "🤌", "🤏", "✌️", "🤞", "🫰", "🤟", "🤘", "🤙", "👈", "👉",
+                "👆", "👇", "☝️", "👍", "👎", "✊", "👊", "🤛", "🤜", "👏", "🙌", "🫶", "👐", "🤲", "🤝", "🙏",
+                "✍️", "💅", "💪", "🦵", "👀", "👁️", "🧠", "🫀", "🗣️", "👤", "🫂", "💃", "🕺", "🏃", "🚶", "🧘"
             )
         ),
         Category(
             "心形",
             listOf(
-                "❤️", "🩷", "🧡", "💛", "💚", "💙", "🩵", "💜", "🖤", "🩶", "🤍", "🤎", "💔", "❤️‍🔥",
-                "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💯", "💢", "💥", "💫", "💦", "💨", "💤",
-                "✨", "⭐", "🌟", "🔥", "🎉", "🎊", "🎈", "🎁", "🏆", "🥇", "✅", "❌", "⚠️", "❓"
+                "❤️", "🩷", "🧡", "💛", "💚", "💙", "🩵", "💜", "🖤", "🩶", "🤍", "🤎", "💔", "❤️‍🔥", "💕", "💞",
+                "💓", "💗", "💖", "💘", "💝", "💯", "💢", "💥", "💫", "💦", "💨", "💤", "✨", "⭐", "🌟", "🔥",
+                "🎉", "🎊", "🎈", "🎁", "🏆", "🥇", "✅", "❌", "⚠️", "❓", "❗", "💡", "🔔", "🎵", "🎶", "💬"
             )
         ),
         Category(
             "食物",
             listOf(
-                "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍒", "🍑", "🥭", "🍍",
-                "🥥", "🥑", "🍅", "🌽", "🌶️", "🥕", "🥔", "🍞", "🥐", "🧀", "🥚", "🥓", "🍔", "🍟",
-                "🍕", "🌭", "🥪", "🌮", "🍜", "🍲", "🍛", "🍣", "🍱", "🥟", "🍤", "🍦", "🍰", "🎂",
-                "🍩", "🍪", "🍫", "🍬", "☕", "🍵", "🧋", "🍺", "🍻", "🥂", "🍷", "🥤"
+                "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍒", "🍑", "🥭", "🍍", "🥥", "🥑",
+                "🍅", "🌽", "🌶️", "🥕", "🥔", "🍞", "🥐", "🧀", "🥚", "🥓", "🍔", "🍟", "🍕", "🌭", "🥪", "🌮",
+                "🍜", "🍲", "🍛", "🍣", "🍱", "🥟", "🍤", "🍦", "🍰", "🎂", "🍩", "🍪", "🍫", "🍬", "☕", "🍵",
+                "🧋", "🍺", "🍻", "🥂", "🍷", "🥤", "🧃", "🥛"
             )
         ),
         Category(
             "动物",
             listOf(
-                "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐻‍❄️", "🐨", "🐯", "🦁", "🐮", "🐷",
-                "🐸", "🐵", "🐔", "🐧", "🐦", "🐤", "🦆", "🦅", "🦉", "🦇", "🐺", "🐴", "🦄", "🐝",
-                "🦋", "🐌", "🐞", "🐢", "🐍", "🦖", "🐙", "🐠", "🐬", "🐳", "🦈", "🌸", "🌺", "🌻",
-                "🌹", "🌷", "🌱", "🌲", "🌳", "🍀", "🍁", "🌈", "☀️", "🌤️", "🌧️", "❄️", "⚡", "🌙"
+                "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐻‍❄️", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵",
+                "🐔", "🐧", "🐦", "🐤", "🦆", "🦅", "🦉", "🦇", "🐺", "🐴", "🦄", "🐝", "🦋", "🐌", "🐞", "🐢",
+                "🐍", "🦖", "🐙", "🐠", "🐬", "🐳", "🦈", "🌸", "🌺", "🌻", "🌹", "🌷", "🌱", "🌲", "🌳", "🍀",
+                "🍁", "🌈", "☀️", "🌤️", "🌧️", "❄️", "⚡", "🌙"
             )
         ),
         Category(
             "日常",
             listOf(
-                "📱", "💻", "⌨️", "🖥️", "📷", "🎧", "🎮", "🕹️", "📺", "🔋", "💡", "🔦", "📚", "📖",
-                "📝", "✏️", "📌", "📎", "📅", "⏰", "🔒", "🔑", "🛠️", "⚙️", "💊", "🩹", "🚗", "🚕",
-                "🚌", "🚆", "✈️", "🚀", "🚲", "🏠", "🏢", "🏥", "🏫", "🗺️", "🧭", "⚽", "🏀", "🎾"
+                "📱", "💻", "⌨️", "🖥️", "📷", "🎧", "🎮", "🕹️", "📺", "🔋", "💡", "🔦", "📚", "📖", "📝", "✏️",
+                "📌", "📎", "📅", "⏰", "🔒", "🔑", "🛠️", "⚙️", "💊", "🩹", "🚗", "🚕", "🚌", "🚆", "✈️", "🚀",
+                "🚲", "🏠", "🏢", "🏥", "🏫", "🗺️", "🧭", "⚽", "🏀", "🎾", "🎯", "🎲", "🧩", "♟️", "🎸", "🎹"
             )
         ),
     )
 
     init {
         orientation = VERTICAL
+        // Scrollable emoji grid fills remaining fixed height
+        addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // Gboard-style bottom bar: [返回] [scrollable category pills] [⌫]
         val tabScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = OVER_SCROLL_NEVER
-            addView(tabContainer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(tabContainer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)))
-        addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-
         val bottomBar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(6))
         }
-        bottomBar.addView(abcBtn, LayoutParams(dp(64), dp(38)))
-        bottomBar.addView(android.view.View(context), LayoutParams(0, 1, 1f))
-        bottomBar.addView(backspaceBtn, LayoutParams(dp(54), dp(38)))
-        addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
+        bottomBar.addView(backBtn, LayoutParams(dp(58), dp(36)).apply { marginEnd = dp(4) })
+        bottomBar.addView(tabScroll, LayoutParams(0, dp(36), 1f))
+        bottomBar.addView(backspaceBtn, LayoutParams(dp(48), dp(36)).apply { marginStart = dp(4) })
+        addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
 
         buildTabs()
         applyPalette(palette)
@@ -177,7 +177,7 @@ class EmojiPanelView(
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(12), dp(4), dp(12), dp(4))
+                setPadding(dp(11), dp(4), dp(11), dp(4))
                 setOnClickListener {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
                     renderCategory(idx)
@@ -185,7 +185,7 @@ class EmojiPanelView(
             }
             tabViews.add(tv)
             tabContainer.addView(tv, LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)).apply {
-                marginEnd = dp(6)
+                marginEnd = dp(5)
             })
         }
     }
@@ -194,11 +194,11 @@ class EmojiPanelView(
         palette = newPalette
         setBackgroundColor(newPalette.keyboardBg)
 
-        abcBtn.background = GradientDrawable().apply {
-            cornerRadius = 19f * density
+        backBtn.background = GradientDrawable().apply {
+            cornerRadius = 18f * density
             setColor(newPalette.keyPillBg)
         }
-        abcBtn.setTextColor(newPalette.keyPillFg)
+        backBtn.setTextColor(newPalette.keyPillFg)
 
         backspaceBtn.background = GradientDrawable().apply {
             cornerRadius = 10f * density
@@ -241,8 +241,8 @@ class EmojiPanelView(
             val tv = TextView(context).apply {
                 text = emoji
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
-                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f)
+                setPadding(dp(2), dp(7), dp(2), dp(7))
                 setOnClickListener {
                     feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
                     prefs.recordRecentEmoji(emoji)

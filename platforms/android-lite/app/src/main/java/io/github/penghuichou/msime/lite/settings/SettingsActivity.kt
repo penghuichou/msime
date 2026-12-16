@@ -206,7 +206,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderHome() {
         // Group 1: Core input (Scheme & Helpcode)
         val schemeSub = buildString {
-            append(if (prefs.scheme == LitePrefs.SCHEME_QUANPIN) "全拼" else "小鹤双拼")
+            append(prefs.activeChineseSchemeLabel())
             if (prefs.autocorrect) append(" · 纠错开")
         }
         val hcSub = if (!prefs.helpcodeEnabled) {
@@ -296,8 +296,14 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderSchemePage() {
         contentColumn.addView(buildSectionCard { box ->
             val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-            val rbShuangpin = RadioButton(this).apply {
-                text = "小鹤双拼（推荐）"
+            val rbXiaohe = RadioButton(this).apply {
+                text = "小鹤双拼"
+                setTextColor(palette.settingsTitle)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                id = View.generateViewId()
+            }
+            val rbZiranma = RadioButton(this).apply {
+                text = "自然码双拼"
                 setTextColor(palette.settingsTitle)
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 id = View.generateViewId()
@@ -308,11 +314,26 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 id = View.generateViewId()
             }
-            group.addView(rbShuangpin)
+            group.addView(rbXiaohe)
+            group.addView(rbZiranma)
             group.addView(rbQuanpin)
-            group.check(if (prefs.scheme == LitePrefs.SCHEME_QUANPIN) rbQuanpin.id else rbShuangpin.id)
+            when {
+                prefs.scheme == LitePrefs.SCHEME_QUANPIN -> group.check(rbQuanpin.id)
+                prefs.shuangpinProfile == LitePrefs.PROFILE_ZIRANMA -> group.check(rbZiranma.id)
+                else -> group.check(rbXiaohe.id)
+            }
             group.setOnCheckedChangeListener { _, checkedId ->
-                prefs.scheme = if (checkedId == rbQuanpin.id) LitePrefs.SCHEME_QUANPIN else LitePrefs.SCHEME_SHUANGPIN
+                when (checkedId) {
+                    rbQuanpin.id -> prefs.scheme = LitePrefs.SCHEME_QUANPIN
+                    rbZiranma.id -> {
+                        prefs.scheme = LitePrefs.SCHEME_SHUANGPIN
+                        prefs.shuangpinProfile = LitePrefs.PROFILE_ZIRANMA
+                    }
+                    else -> {
+                        prefs.scheme = LitePrefs.SCHEME_SHUANGPIN
+                        prefs.shuangpinProfile = LitePrefs.PROFILE_XIAOHE
+                    }
+                }
             }
             box.addView(group)
         })
@@ -408,6 +429,10 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildHairlineDivider())
             box.addView(buildSliderRow("键盘高度比例 (%)", 85f, 125f, prefs.keyboardHeightPercent.toFloat()) { v ->
                 prefs.keyboardHeightPercent = v.toInt()
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSliderRow("底部全面屏留白 (dp)", 0f, 48f, prefs.bottomPaddingExtraDp.toFloat(), 4f) { v ->
+                prefs.bottomPaddingExtraDp = v.toInt()
             })
         })
     }
@@ -611,6 +636,7 @@ class SettingsActivity : AppCompatActivity() {
         from: Float,
         to: Float,
         value: Float,
+        step: Float = 5f,
         onChanged: (Float) -> Unit,
     ): LinearLayout {
         val container = LinearLayout(this).apply {
@@ -625,7 +651,7 @@ class SettingsActivity : AppCompatActivity() {
         val slider = Slider(this).apply {
             valueFrom = from
             valueTo = to
-            stepSize = 5f
+            stepSize = step
             this.value = value.coerceIn(from, to)
             addOnChangeListener { _, v, fromUser ->
                 title.text = "$label: ${v.toInt()}"

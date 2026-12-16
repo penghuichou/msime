@@ -16,9 +16,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.2.0，Release 将自动附加构建号）'
+        description: 'APK 基础版本号（如 0.3.0，Release 将自动附加构建号）'
         required: false
-        default: '0.2.0'
+        default: '0.3.0'
         type: string
 
 permissions:
@@ -173,13 +173,17 @@ jobs:
 
       - name: Stage helpcode tables (Xiaohe & Ziranma)
         env:
-          INCLUDE_HELPCODES: ${{ inputs.include_helpcodes != 'false' && inputs.include_helpcodes != false }}
+          INCLUDE_HELPCODES: ${{ github.event_name != 'workflow_dispatch' || inputs.include_helpcodes }}
         run: |
+          set -euo pipefail
           mkdir -p platforms/android-lite/app/src/main/assets/helpcodes
           if [ "$INCLUDE_HELPCODES" = "true" ]; then
             cp resources/helpcodes/xiaohe_helpcode.txt platforms/android-lite/app/src/main/assets/helpcodes/
             cp resources/helpcodes/zrm_helpcode_big_unique.txt platforms/android-lite/app/src/main/assets/helpcodes/
             cp resources/helpcodes/ENGINE-NOTICE.md platforms/android-lite/app/src/main/assets/helpcodes/NOTICE.md
+            test -s platforms/android-lite/app/src/main/assets/helpcodes/xiaohe_helpcode.txt
+            test -s platforms/android-lite/app/src/main/assets/helpcodes/zrm_helpcode_big_unique.txt
+            ls -lh platforms/android-lite/app/src/main/assets/helpcodes/
           else
             echo "Skipping bundled helpcode tables (users can import custom .txt in Settings)."
           fi
@@ -187,7 +191,7 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.2.0' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.3.0' }}
           RUN_NUM: ${{ github.run_number }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}

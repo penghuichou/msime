@@ -2,18 +2,38 @@ package io.github.penghuichou.msime.lite.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 
 class LitePrefs(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /** "shuangpin" or "quanpin" */
     var scheme: String
         get() = prefs.getString(KEY_SCHEME, SCHEME_SHUANGPIN) ?: SCHEME_SHUANGPIN
         set(value) {
             prefs.edit().putString(KEY_SCHEME, value).apply()
             bumpConfigVersion()
         }
+
+    /** "xiaohe" or "ziranma" */
+    var shuangpinProfile: String
+        get() = prefs.getString(KEY_SHUANGPIN_PROFILE, PROFILE_XIAOHE) ?: PROFILE_XIAOHE
+        set(value) {
+            prefs.edit().putString(KEY_SHUANGPIN_PROFILE, value).apply()
+            bumpConfigVersion()
+        }
+
+    fun activeChineseSchemeLabel(): String {
+        return if (scheme == SCHEME_QUANPIN) {
+            "全拼"
+        } else if (shuangpinProfile == PROFILE_ZIRANMA) {
+            "自然码双拼"
+        } else {
+            "小鹤双拼"
+        }
+    }
 
     var helpcodeEnabled: Boolean
         get() = prefs.getBoolean(KEY_HELPCODE_ENABLED, true)
@@ -102,7 +122,6 @@ class LitePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_POPUP_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_POPUP_ENABLED, value).apply()
 
-    /** Swipe down on letter keys to input corner digit/symbol hints */
     var swipeDownSymbolEnabled: Boolean
         get() = prefs.getBoolean(KEY_SWIPE_DOWN_SYMBOL, true)
         set(value) = prefs.edit().putBoolean(KEY_SWIPE_DOWN_SYMBOL, value).apply()
@@ -111,6 +130,11 @@ class LitePrefs(context: Context) {
     var keyboardHeightPercent: Int
         get() = prefs.getInt(KEY_KEYBOARD_HEIGHT_PERCENT, 100).coerceIn(85, 125)
         set(value) = prefs.edit().putInt(KEY_KEYBOARD_HEIGHT_PERCENT, value.coerceIn(85, 125)).apply()
+
+    /** Extra bottom lift in dp above system gesture bar (0..48dp, default 20dp to match Gboard) */
+    var bottomPaddingExtraDp: Int
+        get() = prefs.getInt(KEY_BOTTOM_PADDING_EXTRA_DP, 20).coerceIn(0, 48)
+        set(value) = prefs.edit().putInt(KEY_BOTTOM_PADDING_EXTRA_DP, value.coerceIn(0, 48)).apply()
 
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS
@@ -121,8 +145,30 @@ class LitePrefs(context: Context) {
         val current = getRecentEmojis().toMutableList()
         current.remove(emoji)
         current.add(0, emoji)
-        val trimmed = current.take(28)
-        prefs.edit().putString(KEY_RECENT_EMOJIS, trimmed.joinToString("|")).apply()
+        prefs.edit().putString(KEY_RECENT_EMOJIS, current.take(32).joinToString("|")).apply()
+    }
+
+    fun getClipboardHistory(): List<String> {
+        val raw = prefs.getString(KEY_CLIPBOARD_HISTORY, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { arr.optString(it, "") }.filter { it.isNotEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordClipboardItem(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2000) return
+        val list = getClipboardHistory().toMutableList()
+        list.remove(trimmed)
+        list.add(0, trimmed)
+        val arr = JSONArray()
+        list.take(24).forEach { arr.put(it) }
+        prefs.edit().putString(KEY_CLIPBOARD_HISTORY, arr.toString()).apply()
+    }
+
+    fun clearClipboardHistory() {
+        prefs.edit().putString(KEY_CLIPBOARD_HISTORY, "[]").apply()
     }
 
     val configVersion: Long
@@ -134,6 +180,7 @@ class LitePrefs(context: Context) {
 
     fun toEngineConfigJson(): String = JSONObject().apply {
         put("scheme", scheme)
+        put("shuangpinProfile", shuangpinProfile)
         put("helpcodeEnabled", helpcodeEnabled)
         put("helpcodeSchema", helpcodeSchema)
         put("directHelpcode", directHelpcode)
@@ -150,12 +197,15 @@ class LitePrefs(context: Context) {
         private const val PREFS_NAME = "msime_lite_prefs"
         const val SCHEME_SHUANGPIN = "shuangpin"
         const val SCHEME_QUANPIN = "quanpin"
+        const val PROFILE_XIAOHE = "xiaohe"
+        const val PROFILE_ZIRANMA = "ziranma"
         const val HELPCODE_XIAOHE = "xiaohe"
         const val HELPCODE_ZIRANMA = "ziranma"
 
         private const val DEFAULT_RECENT_EMOJIS = "😂|😊|❤️|👍|😭|🙏|🔥|🎉|😍|🤣|😅|🤔|👌|✨|🥰|😎|😁|🙌|💯|👏|🤗|😴|🥳|🤩"
 
         private const val KEY_SCHEME = "scheme"
+        private const val KEY_SHUANGPIN_PROFILE = "shuangpin_profile"
         private const val KEY_HELPCODE_ENABLED = "helpcode_enabled"
         private const val KEY_HELPCODE_SCHEMA = "helpcode_schema"
         private const val KEY_CUSTOM_HELPCODE_LABEL = "custom_helpcode_label"
@@ -172,7 +222,9 @@ class LitePrefs(context: Context) {
         private const val KEY_POPUP_ENABLED = "popup_enabled"
         private const val KEY_SWIPE_DOWN_SYMBOL = "swipe_down_symbol"
         private const val KEY_KEYBOARD_HEIGHT_PERCENT = "keyboard_height_percent"
+        private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
+        private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"
         private const val KEY_CONFIG_VERSION = "config_version"
     }
 }

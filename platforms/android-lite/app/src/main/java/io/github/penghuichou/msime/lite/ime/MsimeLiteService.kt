@@ -1,5 +1,7 @@
 package io.github.penghuichou.msime.lite.ime
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -36,35 +38,46 @@ import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.settings.SettingsActivity
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 import io.github.penghuichou.msime.lite.ui.CandidateBarView
+import io.github.penghuichou.msime.lite.ui.ClipboardPanelView
 import io.github.penghuichou.msime.lite.ui.EmojiPanelView
 import io.github.penghuichou.msime.lite.ui.GboardKeyboardView
 import io.github.penghuichou.msime.lite.ui.KeyActionType
 import io.github.penghuichou.msime.lite.ui.KeySpec
 import io.github.penghuichou.msime.lite.ui.KeyboardLayer
 import io.github.penghuichou.msime.lite.ui.KeyboardModel
+import io.github.penghuichou.msime.lite.ui.QuickMenuPanelView
 import io.github.penghuichou.msime.lite.voice.VoiceInputLauncher
 import java.util.concurrent.Executors
 
 /**
  * MSIME Lite InputMethodService:
- * - Full Android 15 Edge-to-Edge navigation bar inset support (zero overlap with system bottom controls)
- * - Direct Rust msime-engine (Quanpin + Xiaohe Shuangpin + Xiaohe/Ziranma helpcodes)
- * - Pixel Gboard Material You Monet theming, 252dp layout, vector icons, swipe-down symbols, emoji panel
- * - Strong Pixel-calibrated ACTION_DOWN haptics & SoundPool audio
- * - Smart comma 4-code narrowing ('/') + swipe-down/long-press comma fallback
- * - One-tap Google Voice Typing integration
+ * - Fixed-height body frame locking Emoji, Clipboard, QuickMenu, and Candidate drawer to exact keyboard height
+ * - Generous Edge-to-Edge bottom clearance above Pixel gesture/IME bar (matching Gboard)
+ * - Direct Rust msime-engine (Quanpin + Xiaohe Shuangpin + Ziranma Shuangpin + Xiaohe/Ziranma helpcodes)
+ * - Spacebar long-press scheme switcher + Gboard icon toolbar with local Clipboard
  */
 class MsimeLiteService : InputMethodService() {
+
+    private enum class ActiveOverlay {
+        NONE,
+        EMOJI,
+        CLIPBOARD,
+        QUICK_MENU,
+        EXPANDED_CANDIDATES,
+    }
 
     private lateinit var prefs: LitePrefs
     private lateinit var feedback: FeedbackManager
     private lateinit var palette: MonetPalette
+    private var clipboardManager: ClipboardManager? = null
 
     private var rootLayout: LinearLayout? = null
     private var candidateBar: CandidateBarView? = null
     private var bodyFrame: FrameLayout? = null
     private var keyboardView: GboardKeyboardView? = null
     private var emojiPanel: EmojiPanelView? = null
+    private var clipboardPanel: ClipboardPanelView? = null
+    private var quickMenuPanel: QuickMenuPanelView? = null
     private var expandedDrawer: ScrollView? = null
     private var expandedGrid: GridLayout? = null
 
@@ -78,27 +91,48 @@ class MsimeLiteService : InputMethodService() {
     private var currentLayer = KeyboardLayer.ALPHA_ZH
     private var lastAlphaLayer = KeyboardLayer.ALPHA_ZH
     private var shifted = false
-    private var emojiOpen = false
-    private var expandedCandidates = false
+    private var activeOverlay = ActiveOverlay.NONE
     private var currentState = EngineState()
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
     private var passwordField = false
+    private var lastNavInsetBottom = 0
+    private var lastNavInsetLeft = 0
+    private var lastNavInsetRight = 0
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        captureCurrentClipboard()
+    }
 
     override fun onCreate() {
         super.onCreate()
         prefs = LitePrefs(this)
         feedback = FeedbackManager(this, prefs)
         palette = MonetPalette.resolve(this)
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
         bootstrapEngineAsync()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         feedback.release()
         engineExecutor.execute {
             runCatching { NativeEngine.shutdown() }
         }
         engineExecutor.shutdown()
+    }
+
+    private fun captureCurrentClipboard() {
+        runCatching {
+            val clip = clipboardManager?.primaryClip ?: return
+            if (clip.itemCount > 0) {
+                val text = clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+                if (text.isNotBlank()) {
+                    prefs.recordClipboardItem(text)
+                }
+            }
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -112,22 +146,22 @@ class MsimeLiteService : InputMethodService() {
             setBackgroundColor(palette.keyboardBg)
         }
 
-        // Critical Android 15 (API 35) Edge-to-Edge fix:
-        // Reserve exact bottom navigationBar inset so system hide (⌄) and globe (🌐)
-        // buttons sit cleanly below our bottom row inside our Monet background!
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        // Edge-to-Edge bottom clearance: lift keyboard cleanly above Pixel's ⌄ / 🌐 bar
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val nav = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            view.setPadding(nav.left, 0, nav.right, nav.bottom)
+            lastNavInsetLeft = nav.left
+            lastNavInsetRight = nav.right
+            lastNavInsetBottom = nav.bottom
+            applyRootBottomPadding()
             insets
         }
 
         val topBar = CandidateBarView(this).apply {
             applyPalette(palette)
-            updateToolbarState(prefs.scheme, prefs.helpcodeEnabled, prefs.directHelpcode)
             if (!engineReady) {
-                setStatusMessage("正在准备词库...")
+                setStatusMessage("准备词库...")
             }
             listener = object : CandidateBarView.Listener {
                 override fun onCandidateClick(index: Int) {
@@ -142,39 +176,45 @@ class MsimeLiteService : InputMethodService() {
 
                 override fun onToggleExpandCandidates() {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    setCandidateDrawerExpanded(!expandedCandidates)
-                }
-
-                override fun onToggleScheme() {
-                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    prefs.scheme = if (prefs.scheme == LitePrefs.SCHEME_SHUANGPIN) {
-                        LitePrefs.SCHEME_QUANPIN
+                    if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
+                        setOverlay(ActiveOverlay.NONE)
                     } else {
-                        LitePrefs.SCHEME_SHUANGPIN
+                        setOverlay(ActiveOverlay.EXPANDED_CANDIDATES)
                     }
-                    syncConfigIfChanged()
-                    refreshKeyboardRows()
-                    updateToolbarState(prefs.scheme, prefs.helpcodeEnabled, prefs.directHelpcode)
                 }
 
-                override fun onToggleDirectHelpcode() {
+                override fun onQuickMenuClick() {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    if (!prefs.helpcodeEnabled) {
-                        prefs.helpcodeEnabled = true
-                        prefs.directHelpcode = true
+                    if (activeOverlay == ActiveOverlay.QUICK_MENU) {
+                        setOverlay(ActiveOverlay.NONE)
                     } else {
-                        prefs.directHelpcode = !prefs.directHelpcode
+                        setOverlay(ActiveOverlay.QUICK_MENU)
                     }
-                    syncConfigIfChanged()
-                    refreshKeyboardRows()
-                    updateToolbarState(prefs.scheme, prefs.helpcodeEnabled, prefs.directHelpcode)
                 }
 
-                override fun onVoiceClick() {
+                override fun onClipboardClick() {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    setEmojiPanelOpen(false)
-                    commitPendingBeforeAction()
-                    VoiceInputLauncher.launch(this@MsimeLiteService)
+                    if (activeOverlay == ActiveOverlay.CLIPBOARD) {
+                        setOverlay(ActiveOverlay.NONE)
+                    } else {
+                        captureCurrentClipboard()
+                        setOverlay(ActiveOverlay.CLIPBOARD)
+                    }
+                }
+
+                override fun onEmojiToolbarClick() {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    if (activeOverlay == ActiveOverlay.EMOJI) {
+                        setOverlay(ActiveOverlay.NONE)
+                    } else {
+                        commitPendingBeforeAction()
+                        setOverlay(ActiveOverlay.EMOJI)
+                    }
+                }
+
+                override fun onLangToggleClick() {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    toggleEnglishMode()
                 }
 
                 override fun onSettingsClick() {
@@ -183,6 +223,13 @@ class MsimeLiteService : InputMethodService() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     startActivity(intent)
+                }
+
+                override fun onVoiceClick() {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    setOverlay(ActiveOverlay.NONE)
+                    commitPendingBeforeAction()
+                    VoiceInputLauncher.launch(this@MsimeLiteService)
                 }
             }
         }
@@ -193,6 +240,10 @@ class MsimeLiteService : InputMethodService() {
                 override fun onKeyTap(key: KeySpec) = handleKeyTap(key)
                 override fun onKeyLongPress(key: KeySpec) = handleKeyLongPress(key)
                 override fun onSpaceCursorMove(deltaSteps: Int) = handleSpaceCursorMove(deltaSteps)
+                override fun onSpaceLongPress() {
+                    commitPendingBeforeAction()
+                    setOverlay(ActiveOverlay.QUICK_MENU)
+                }
                 override fun onBackspaceSwipeLeft() = handleBackspaceSwipeLeft()
             }
         }
@@ -211,7 +262,85 @@ class MsimeLiteService : InputMethodService() {
                 }
 
                 override fun onCloseEmojiPanel() {
-                    setEmojiPanelOpen(false)
+                    setOverlay(ActiveOverlay.NONE)
+                }
+            }
+        }
+
+        val clipboard = ClipboardPanelView(this, prefs, feedback).apply {
+            visibility = View.GONE
+            applyPalette(palette)
+            listener = object : ClipboardPanelView.Listener {
+                override fun onPasteText(text: String) {
+                    commitPendingBeforeAction()
+                    currentInputConnection?.commitText(text, 1)
+                    setOverlay(ActiveOverlay.NONE)
+                }
+
+                override fun onCloseClipboard() {
+                    setOverlay(ActiveOverlay.NONE)
+                }
+            }
+        }
+
+        val quickMenu = QuickMenuPanelView(this, prefs, feedback).apply {
+            visibility = View.GONE
+            applyPalette(palette)
+            listener = object : QuickMenuPanelView.Listener {
+                override fun onSelectScheme(scheme: String, shuangpinProfile: String, englishMode: Boolean) {
+                    if (englishMode) {
+                        currentLayer = KeyboardLayer.ALPHA_EN
+                        lastAlphaLayer = KeyboardLayer.ALPHA_EN
+                        if (engineReady) {
+                            runEngine { NativeEngine.setDedicatedEnglish(true) }
+                        }
+                    } else {
+                        prefs.scheme = scheme
+                        prefs.shuangpinProfile = shuangpinProfile
+                        currentLayer = KeyboardLayer.ALPHA_ZH
+                        lastAlphaLayer = KeyboardLayer.ALPHA_ZH
+                        syncConfigIfChanged()
+                        if (engineReady) {
+                            runEngine { NativeEngine.setDedicatedEnglish(false) }
+                        }
+                    }
+                    shifted = false
+                    refreshKeyboardRows()
+                    setOverlay(ActiveOverlay.NONE)
+                }
+
+                override fun onSelectHelpcodeSchema(schema: String) {
+                    prefs.helpcodeEnabled = true
+                    prefs.helpcodeSchema = schema
+                    syncConfigIfChanged()
+                    refreshKeyboardRows()
+                }
+
+                override fun onToggleDirectHelpcode() {
+                    if (!prefs.helpcodeEnabled) {
+                        prefs.helpcodeEnabled = true
+                        prefs.directHelpcode = true
+                    } else {
+                        prefs.directHelpcode = !prefs.directHelpcode
+                    }
+                    syncConfigIfChanged()
+                    refreshKeyboardRows()
+                }
+
+                override fun onToggleCommaNarrowing() {
+                    if (!prefs.helpcodeEnabled || !prefs.directHelpcode) {
+                        prefs.helpcodeEnabled = true
+                        prefs.directHelpcode = true
+                        prefs.commaNarrowing = true
+                    } else {
+                        prefs.commaNarrowing = !prefs.commaNarrowing
+                    }
+                    syncConfigIfChanged()
+                    refreshKeyboardRows()
+                }
+
+                override fun onCloseQuickMenu() {
+                    setOverlay(ActiveOverlay.NONE)
                 }
             }
         }
@@ -226,26 +355,53 @@ class MsimeLiteService : InputMethodService() {
             addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
+        // Lock bodyFrame to exact fixed keyboard height so ScrollView overlays NEVER expand full-screen!
+        val fixedBodyHeight = kb.computeKeyboardHeightPx()
+        val matchAll = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         val frame = FrameLayout(this).apply {
-            addView(kb, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(emoji, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(drawer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(kb, FrameLayout.LayoutParams(matchAll))
+            addView(emoji, FrameLayout.LayoutParams(matchAll))
+            addView(clipboard, FrameLayout.LayoutParams(matchAll))
+            addView(quickMenu, FrameLayout.LayoutParams(matchAll))
+            addView(drawer, FrameLayout.LayoutParams(matchAll))
         }
 
         root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, fixedBodyHeight))
 
         rootLayout = root
         candidateBar = topBar
         bodyFrame = frame
         keyboardView = kb
         emojiPanel = emoji
+        clipboardPanel = clipboard
+        quickMenuPanel = quickMenu
         expandedDrawer = drawer
         expandedGrid = grid
 
+        applyRootBottomPadding()
         refreshKeyboardRows()
         ViewCompat.requestApplyInsets(root)
         return root
+    }
+
+    private fun applyRootBottomPadding() {
+        val root = rootLayout ?: return
+        val density = resources.displayMetrics.density
+        val extraPx = (prefs.bottomPaddingExtraDp * density).toInt()
+        val minClearancePx = (44 * density).toInt()
+        val bottomPad = maxOf(lastNavInsetBottom + extraPx, minClearancePx)
+        root.setPadding(lastNavInsetLeft, 0, lastNavInsetRight, bottomPad)
+    }
+
+    private fun syncFixedBodyHeight() {
+        val frame = bodyFrame ?: return
+        val kb = keyboardView ?: return
+        val targetH = kb.computeKeyboardHeightPx()
+        if (frame.layoutParams.height != targetH) {
+            frame.layoutParams = frame.layoutParams.apply { height = targetH }
+            frame.requestLayout()
+        }
     }
 
     private fun configureEdgeToEdgeWindow() {
@@ -262,6 +418,8 @@ class MsimeLiteService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applyLatestPalette()
+        applyRootBottomPadding()
+        syncFixedBodyHeight()
 
         val inputType = info?.inputType ?: 0
         val variation = inputType and InputType.TYPE_MASK_VARIATION
@@ -283,8 +441,7 @@ class MsimeLiteService : InputMethodService() {
         currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shifted = false
-        setEmojiPanelOpen(false)
-        setCandidateDrawerExpanded(false)
+        setOverlay(ActiveOverlay.NONE)
 
         syncConfigIfChanged()
         if (engineReady) {
@@ -293,16 +450,13 @@ class MsimeLiteService : InputMethodService() {
                 NativeEngine.setDedicatedEnglish(currentLayer == KeyboardLayer.ALPHA_EN)
             }
         }
-        keyboardView?.requestLayout()
         refreshKeyboardRows()
-        candidateBar?.updateToolbarState(prefs.scheme, prefs.helpcodeEnabled, prefs.directHelpcode)
         rootLayout?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
-        setEmojiPanelOpen(false)
-        setCandidateDrawerExpanded(false)
+        setOverlay(ActiveOverlay.NONE)
         if (engineReady) {
             engineExecutor.execute {
                 runCatching { NativeEngine.resetContext() }
@@ -324,6 +478,8 @@ class MsimeLiteService : InputMethodService() {
         candidateBar?.applyPalette(palette)
         keyboardView?.applyPalette(palette)
         emojiPanel?.applyPalette(palette)
+        clipboardPanel?.applyPalette(palette)
+        quickMenuPanel?.applyPalette(palette)
         expandedDrawer?.setBackgroundColor(palette.keyboardBg)
     }
 
@@ -349,11 +505,11 @@ class MsimeLiteService : InputMethodService() {
                         candidateBar?.setStatusMessage(null)
                         applyEngineResponse(resp)
                     } else {
-                        candidateBar?.setStatusMessage("引擎初始化失败")
+                        candidateBar?.setStatusMessage("初始化失败")
                         Toast.makeText(this, resp.error ?: "初始化失败", Toast.LENGTH_LONG).show()
                     }
                 }.onFailure { err ->
-                    candidateBar?.setStatusMessage("词库加载失败")
+                    candidateBar?.setStatusMessage("词库失败")
                     Toast.makeText(this, "词库准备失败: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -390,10 +546,23 @@ class MsimeLiteService : InputMethodService() {
             }
         }
         candidateBar?.updateCandidates(currentState.preedit, currentState.candidates)
-        if (!currentState.composing && expandedCandidates) {
-            setCandidateDrawerExpanded(false)
-        } else if (expandedCandidates) {
+        if (!currentState.composing && activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
+            setOverlay(ActiveOverlay.NONE)
+        } else if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
             populateExpandedDrawer(currentState.candidates)
+        }
+        refreshKeyboardRows()
+    }
+
+    private fun toggleEnglishMode() {
+        commitPendingBeforeAction()
+        setOverlay(ActiveOverlay.NONE)
+        val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
+        currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
+        lastAlphaLayer = currentLayer
+        shifted = false
+        if (engineReady) {
+            runEngine { NativeEngine.setDedicatedEnglish(nextEn) }
         }
         refreshKeyboardRows()
     }
@@ -434,8 +603,7 @@ class MsimeLiteService : InputMethodService() {
                 if (currentLayer == KeyboardLayer.ALPHA_ZH || currentLayer == KeyboardLayer.ALPHA_EN) {
                     lastAlphaLayer = currentLayer
                 }
-                setCandidateDrawerExpanded(false)
-                setEmojiPanelOpen(false)
+                setOverlay(ActiveOverlay.NONE)
                 currentLayer = KeyboardLayer.SYMBOLS_1
                 refreshKeyboardRows()
             }
@@ -452,20 +620,7 @@ class MsimeLiteService : InputMethodService() {
 
             KeyActionType.EMOJI -> {
                 commitPendingBeforeAction()
-                setCandidateDrawerExpanded(false)
-                setEmojiPanelOpen(true)
-            }
-
-            KeyActionType.LANG_TOGGLE -> {
-                commitPendingBeforeAction()
-                val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
-                currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
-                lastAlphaLayer = currentLayer
-                shifted = false
-                if (engineReady) {
-                    runEngine { NativeEngine.setDedicatedEnglish(nextEn) }
-                }
-                refreshKeyboardRows()
+                setOverlay(ActiveOverlay.EMOJI)
             }
 
             KeyActionType.COMMA -> handleCommaTap()
@@ -565,13 +720,13 @@ class MsimeLiteService : InputMethodService() {
 
     private fun selectCandidate(index: Int) {
         if (!engineReady) return
-        setCandidateDrawerExpanded(false)
+        setOverlay(ActiveOverlay.NONE)
         runEngine { NativeEngine.selectCandidate(index) }
     }
 
     private fun selectCandidateFirstChar(index: Int) {
         if (!engineReady) return
-        setCandidateDrawerExpanded(false)
+        setOverlay(ActiveOverlay.NONE)
         runEngine { NativeEngine.selectEdge(index, true) }
     }
 
@@ -597,22 +752,26 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
-    private fun setEmojiPanelOpen(open: Boolean) {
-        emojiOpen = open
-        if (open) {
-            emojiPanel?.refreshRecent()
+    private fun setOverlay(target: ActiveOverlay) {
+        activeOverlay = if (target == ActiveOverlay.EXPANDED_CANDIDATES && currentState.candidates.isEmpty()) {
+            ActiveOverlay.NONE
+        } else {
+            target
         }
-        emojiPanel?.visibility = if (open) View.VISIBLE else View.GONE
-        keyboardView?.visibility = if (open || expandedCandidates) View.INVISIBLE else View.VISIBLE
-    }
 
-    private fun setCandidateDrawerExpanded(expand: Boolean) {
-        expandedCandidates = expand && currentState.candidates.isNotEmpty()
-        candidateBar?.setExpanded(expandedCandidates)
-        expandedDrawer?.visibility = if (expandedCandidates) View.VISIBLE else View.GONE
-        keyboardView?.visibility = if (expandedCandidates || emojiOpen) View.INVISIBLE else View.VISIBLE
-        if (expandedCandidates) {
-            populateExpandedDrawer(currentState.candidates)
+        keyboardView?.visibility = if (activeOverlay == ActiveOverlay.NONE) View.VISIBLE else View.INVISIBLE
+        emojiPanel?.visibility = if (activeOverlay == ActiveOverlay.EMOJI) View.VISIBLE else View.GONE
+        clipboardPanel?.visibility = if (activeOverlay == ActiveOverlay.CLIPBOARD) View.VISIBLE else View.GONE
+        quickMenuPanel?.visibility = if (activeOverlay == ActiveOverlay.QUICK_MENU) View.VISIBLE else View.GONE
+        expandedDrawer?.visibility = if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) View.VISIBLE else View.GONE
+        candidateBar?.setExpanded(activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES)
+
+        when (activeOverlay) {
+            ActiveOverlay.EMOJI -> emojiPanel?.refreshRecent()
+            ActiveOverlay.CLIPBOARD -> clipboardPanel?.refresh()
+            ActiveOverlay.QUICK_MENU -> quickMenuPanel?.refresh(currentLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.EXPANDED_CANDIDATES -> populateExpandedDrawer(currentState.candidates)
+            ActiveOverlay.NONE -> {}
         }
     }
 
@@ -653,9 +812,10 @@ class MsimeLiteService : InputMethodService() {
 
     private fun refreshKeyboardRows() {
         val kb = keyboardView ?: return
-        val spaceLabel = when (currentLayer) {
-            KeyboardLayer.ALPHA_EN -> "English"
-            else -> if (prefs.scheme == LitePrefs.SCHEME_QUANPIN) "全拼" else "小鹤"
+        val spaceLabel = if (currentLayer == KeyboardLayer.ALPHA_EN) {
+            "English"
+        } else {
+            prefs.activeChineseSchemeLabel()
         }
         val (enterIconRes, enterLabel) = when (currentImeAction) {
             EditorInfo.IME_ACTION_SEARCH -> R.drawable.ic_key_search to ""

@@ -21,7 +21,6 @@ enum class KeyActionType {
     COMMA,
     PERIOD,
     EMOJI,
-    LANG_TOGGLE,
     SPACE,
     ENTER,
     LITERAL,
@@ -47,8 +46,8 @@ data class KeySpec(
 )
 
 /**
- * Pixel Gboard-aligned 4-row 26-key layout with uniform vector icons,
- * full-capsule ?123 and Enter pills, Emoji key, and swipe-down/long-press symbol hints.
+ * Exact 1:1 Pixel Gboard 4-row 26-key layout:
+ * Row 4: ?123 (1.45u pill) | , (0.95u) | Emoji (0.95u) | Space (4.15u, long-press to switch scheme) | . (0.95u) | Enter (1.55u pill)
  */
 object KeyboardModel {
 
@@ -160,12 +159,11 @@ object KeyboardModel {
 
         val commaLabel = if (isEnglish) "," else "，"
         val periodLabel = if (isEnglish) "." else "。"
-        val langLabel = if (isEnglish) "中" else "En"
         val row4 = listOf(
             KeySpec(
                 label = "?123",
                 action = KeyActionType.LAYER_SYMBOLS_1,
-                weight = 1.40f,
+                weight = 1.45f,
                 style = KeyVisualStyle.PILL,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
@@ -175,7 +173,7 @@ object KeyboardModel {
                 action = KeyActionType.COMMA,
                 primaryChar = ',',
                 longPressText = commaLabel,
-                weight = 0.90f,
+                weight = 0.95f,
                 style = KeyVisualStyle.FUNCTION,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
@@ -189,16 +187,9 @@ object KeyboardModel {
             KeySpec(
                 label = spaceLabel,
                 action = KeyActionType.SPACE,
-                weight = 3.40f,
+                weight = 4.15f,
                 style = KeyVisualStyle.NORMAL,
                 feedbackZone = FeedbackManager.KeyZone.SPACE,
-            ),
-            KeySpec(
-                label = langLabel,
-                action = KeyActionType.LANG_TOGGLE,
-                weight = 0.95f,
-                style = KeyVisualStyle.FUNCTION,
-                feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
             KeySpec(
                 label = periodLabel,
@@ -206,7 +197,7 @@ object KeyboardModel {
                 action = KeyActionType.PERIOD,
                 primaryChar = '.',
                 longPressText = if (isEnglish) "..." else "……",
-                weight = 0.90f,
+                weight = 0.95f,
                 style = KeyVisualStyle.FUNCTION,
                 feedbackZone = FeedbackManager.KeyZone.MODIFIER,
             ),
@@ -214,7 +205,7 @@ object KeyboardModel {
                 label = enterLabel,
                 iconRes = enterIconRes,
                 action = KeyActionType.ENTER,
-                weight = 1.50f,
+                weight = 1.55f,
                 style = KeyVisualStyle.ENTER,
                 feedbackZone = FeedbackManager.KeyZone.ENTER,
             ),
@@ -263,13 +254,13 @@ object KeyboardModel {
             ),
             KeySpec(label = "，", action = KeyActionType.LITERAL, longPressText = "，", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
             KeySpec(label = "、", action = KeyActionType.LITERAL, longPressText = "、", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.20f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
+            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.15f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
             KeySpec(label = "。", action = KeyActionType.LITERAL, longPressText = "。", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
             KeySpec(
                 label = enterLabel,
                 iconRes = enterIconRes,
                 action = KeyActionType.ENTER,
-                weight = 1.50f,
+                weight = 1.55f,
                 style = KeyVisualStyle.ENTER,
                 feedbackZone = FeedbackManager.KeyZone.ENTER,
             ),
@@ -317,13 +308,13 @@ object KeyboardModel {
             ),
             KeySpec(label = "「", action = KeyActionType.LITERAL, longPressText = "「", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
             KeySpec(label = "」", action = KeyActionType.LITERAL, longPressText = "」", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
-            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.20f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
+            KeySpec(label = "空格", action = KeyActionType.SPACE, weight = 4.15f, style = KeyVisualStyle.NORMAL, feedbackZone = FeedbackManager.KeyZone.SPACE),
             KeySpec(label = "】", action = KeyActionType.LITERAL, longPressText = "】", weight = 0.95f, style = KeyVisualStyle.FUNCTION),
             KeySpec(
                 label = enterLabel,
                 iconRes = enterIconRes,
                 action = KeyActionType.ENTER,
-                weight = 1.50f,
+                weight = 1.55f,
                 style = KeyVisualStyle.ENTER,
                 feedbackZone = FeedbackManager.KeyZone.ENTER,
             ),

@@ -20,11 +20,12 @@ import kotlin.math.abs
 
 /**
  * High-performance Canvas-rendered Gboard 26-key surface:
- * - Exact Gboard proportions (252dp default height, full-capsule ?123 & Enter pills)
+ * - Fixed 252dp*heightPercent footprint shared with Emoji/Clipboard/QuickMenu panels
  * - Uniform Material Rounded vector drawables on Shift, Backspace, Emoji, Enter
  * - Instant ACTION_DOWN haptics & SoundPool audio
- * - Swipe-down on keys to emit corner digits/symbols (plus long-press fallback)
- * - Spacebar horizontal swipe cursor movement & Backspace swipe-left delete
+ * - Swipe-down on keys to emit corner digits/symbols
+ * - Spacebar horizontal swipe cursor movement + Spacebar long-press scheme switcher
+ * - Backspace long-press repeat & swipe-left delete
  */
 class GboardKeyboardView(
     context: Context,
@@ -36,6 +37,7 @@ class GboardKeyboardView(
         fun onKeyTap(key: KeySpec)
         fun onKeyLongPress(key: KeySpec)
         fun onSpaceCursorMove(deltaSteps: Int)
+        fun onSpaceLongPress()
         fun onBackspaceSwipeLeft()
     }
 
@@ -93,6 +95,12 @@ class GboardKeyboardView(
             startBackspaceRepeat()
             return@Runnable
         }
+        if (k.spec.action == KeyActionType.SPACE) {
+            longPressTriggered = true
+            feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+            listener?.onSpaceLongPress()
+            return@Runnable
+        }
         if (k.spec.longPressText.isNotEmpty()) {
             longPressTriggered = true
             feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
@@ -118,6 +126,11 @@ class GboardKeyboardView(
         handler.postDelayed(backspaceRepeatRunnable, 85L)
     }
 
+    fun computeKeyboardHeightPx(): Int {
+        val baseHeightDp = 252f * (prefs.keyboardHeightPercent / 100f)
+        return (baseHeightDp * density).toInt()
+    }
+
     fun applyPalette(newPalette: MonetPalette) {
         palette = newPalette
         popupPreview.applyPalette(newPalette)
@@ -136,9 +149,7 @@ class GboardKeyboardView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val baseHeightDp = 252f * (prefs.keyboardHeightPercent / 100f)
-        val h = (baseHeightDp * density).toInt()
-        setMeasuredDimension(w, h)
+        setMeasuredDimension(w, computeKeyboardHeightPx())
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -207,7 +218,7 @@ class GboardKeyboardView(
         val normalRadius = 8.5f * density
 
         labelPaint.textSize = sp(22.5f)
-        fnLabelPaint.textSize = sp(15f)
+        fnLabelPaint.textSize = sp(14.5f)
         hintPaint.textSize = sp(10f)
 
         for (item in laidOutKeys) {
@@ -226,7 +237,6 @@ class GboardKeyboardView(
             }
             canvas.drawRoundRect(item.drawRect, corner, corner, keyFillPaint)
 
-            // Corner hint (digits 1-0, symbols, or '缩' on comma)
             if (spec.hint.isNotEmpty()) {
                 hintPaint.color = if (isPressed && swipeDownArmed) palette.candidateFirstText else palette.keyHintText
                 canvas.drawText(
@@ -292,7 +302,11 @@ class GboardKeyboardView(
                     spaceLastStepX = downX
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(backspaceRepeatRunnable)
-                    val delay = if (hit.spec.action == KeyActionType.BACKSPACE) 340L else 360L
+                    val delay = when (hit.spec.action) {
+                        KeyActionType.BACKSPACE -> 340L
+                        KeyActionType.SPACE -> 420L
+                        else -> 360L
+                    }
                     handler.postDelayed(longPressRunnable, delay)
                 }
                 invalidate()
@@ -306,7 +320,6 @@ class GboardKeyboardView(
                 val y = event.getY(ptrIdx)
                 val k = pressedKey ?: return true
 
-                // Spacebar swipe cursor control
                 if (k.spec.action == KeyActionType.SPACE) {
                     val totalDx = x - downX
                     if (!spaceSliding && abs(totalDx) > spaceStepPx) {
@@ -325,7 +338,6 @@ class GboardKeyboardView(
                     return true
                 }
 
-                // Backspace swipe-left delete
                 if (k.spec.action == KeyActionType.BACKSPACE && !backspaceSwiped) {
                     if (downX - x > backspaceSwipeThresholdPx) {
                         backspaceSwiped = true
@@ -337,7 +349,6 @@ class GboardKeyboardView(
                     return true
                 }
 
-                // Swipe-down on letter/comma/period key to emit corner symbol/digit!
                 if (prefs.swipeDownSymbolEnabled && !longPressTriggered && k.spec.longPressText.isNotEmpty() &&
                     (k.spec.action == KeyActionType.CHAR || k.spec.action == KeyActionType.COMMA || k.spec.action == KeyActionType.PERIOD)
                 ) {
@@ -364,7 +375,6 @@ class GboardKeyboardView(
                     }
                 }
 
-                // Horizontal finger slide onto adjacent letter key
                 if (!longPressTriggered && !swipeDownArmed) {
                     val movedHit = findKey(x, y)
                     if (movedHit != null && movedHit !== pressedKey &&

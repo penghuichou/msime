@@ -21,9 +21,9 @@ import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 
 /**
- * Pixel Gboard-style 46dp top bar with uniform Material Rounded vector icons:
- * - Idle mode: left scheme & direct-helpcode pills, flexible spacer, right Settings & circular Mic button.
- * - Composing mode: compact preedit line + horizontally scrollable candidates + vector expand chevron.
+ * Clean Pixel Gboard-style 46dp icon toolbar (no cluttered status labels):
+ * - Idle mode: [⊞ Quick Menu] [📋 Clipboard] [☺ Emoji] [中/En Lang] [⚙ Settings] ... [🎙 Voice]
+ * - Composing mode: compact preedit line + horizontally scrollable candidates + expand chevron.
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
 
@@ -31,10 +31,12 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         fun onCandidateClick(index: Int)
         fun onCandidateLongClick(index: Int)
         fun onToggleExpandCandidates()
-        fun onToggleScheme()
-        fun onToggleDirectHelpcode()
-        fun onVoiceClick()
+        fun onQuickMenuClick()
+        fun onClipboardClick()
+        fun onEmojiToolbarClick()
+        fun onLangToggleClick()
         fun onSettingsClick()
+        fun onVoiceClick()
     }
 
     var listener: Listener? = null
@@ -52,18 +54,20 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private val toolbarRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), 0, dp(10), 0)
+        setPadding(dp(8), 0, dp(10), 0)
     }
 
     private val statusTextView = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(4), 0, dp(4), 0)
+        setPadding(dp(6), 0, dp(6), 0)
         visibility = View.GONE
     }
 
-    private val schemeChip = createChip("小鹤") { listener?.onToggleScheme() }
-    private val helpcodeChip = createChip("直辅 开") { listener?.onToggleDirectHelpcode() }
+    private val quickMenuBtn = createToolbarIcon(R.drawable.ic_toolbar_grid) { listener?.onQuickMenuClick() }
+    private val clipboardBtn = createToolbarIcon(R.drawable.ic_toolbar_clipboard) { listener?.onClipboardClick() }
+    private val emojiBtn = createToolbarIcon(R.drawable.ic_key_emoji) { listener?.onEmojiToolbarClick() }
+    private val langBtn = createToolbarIcon(R.drawable.ic_toolbar_lang) { listener?.onLangToggleClick() }
     private val settingsBtn = createToolbarIcon(R.drawable.ic_toolbar_settings) { listener?.onSettingsClick() }
     private val voiceBtn = createToolbarIcon(R.drawable.ic_toolbar_mic) { listener?.onVoiceClick() }
 
@@ -89,24 +93,20 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     }
 
     private var expanded = false
-    private var directHelpcodeOn = true
 
     init {
         orientation = VERTICAL
         addView(preeditView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Toolbar row: left chips + status + permanent flexible spacer + right settings & mic pill (Gboard style)
-        toolbarRow.addView(schemeChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-            marginEnd = dp(8)
-        })
-        toolbarRow.addView(helpcodeChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
-            marginEnd = dp(8)
-        })
+        // Gboard-style evenly distributed tool icons + far-right circular mic
+        val iconLP = { LayoutParams(dp(42), dp(38)).apply { marginEnd = dp(4) } }
+        toolbarRow.addView(quickMenuBtn, iconLP())
+        toolbarRow.addView(clipboardBtn, iconLP())
+        toolbarRow.addView(emojiBtn, iconLP())
+        toolbarRow.addView(langBtn, iconLP())
+        toolbarRow.addView(settingsBtn, iconLP())
         toolbarRow.addView(statusTextView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         toolbarRow.addView(View(context), LayoutParams(0, 1, 1f))
-        toolbarRow.addView(settingsBtn, LayoutParams(dp(38), dp(36)).apply {
-            marginEnd = dp(6)
-        })
         toolbarRow.addView(voiceBtn, LayoutParams(dp(36), dp(36)))
         addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
 
@@ -124,19 +124,10 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
     private fun dp(value: Int): Int = (value * density).toInt()
 
-    private fun createChip(text: String, onClick: () -> Unit): TextView = TextView(context).apply {
-        this.text = text
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(dp(12), 0, dp(12), 0)
-        setOnClickListener { onClick() }
-    }
-
     private fun createToolbarIcon(@DrawableRes iconRes: Int, onClick: () -> Unit): ImageView = ImageView(context).apply {
         setImageResource(iconRes)
         scaleType = ImageView.ScaleType.CENTER_INSIDE
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setPadding(dp(9), dp(8), dp(9), dp(8))
         setOnClickListener { onClick() }
     }
 
@@ -146,17 +137,18 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         preeditView.setTextColor(newPalette.candidateFirstText)
         statusTextView.setTextColor(newPalette.toolbarIcon)
 
+        quickMenuBtn.setColorFilter(newPalette.toolbarIcon)
+        clipboardBtn.setColorFilter(newPalette.toolbarIcon)
+        emojiBtn.setColorFilter(newPalette.toolbarIcon)
+        langBtn.setColorFilter(newPalette.toolbarIcon)
         settingsBtn.setColorFilter(newPalette.toolbarIcon)
         expandBtn.setColorFilter(newPalette.toolbarIcon)
 
-        // Match Gboard's circular tonal container behind the right-aligned mic icon
         voiceBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(newPalette.keyFnBg)
         }
         voiceBtn.setColorFilter(newPalette.keyText)
-
-        updateChipVisuals()
     }
 
     fun setStatusMessage(msg: String?) {
@@ -167,27 +159,6 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
             statusTextView.visibility = View.VISIBLE
             statusTextView.text = msg
         }
-    }
-
-    fun updateToolbarState(scheme: String, helpcodeEnabled: Boolean, directHelpcode: Boolean) {
-        directHelpcodeOn = helpcodeEnabled && directHelpcode
-        schemeChip.text = if (scheme == "quanpin") "全拼" else "小鹤"
-        helpcodeChip.text = if (directHelpcodeOn) "直辅 开" else "直辅 关"
-        updateChipVisuals()
-    }
-
-    private fun updateChipVisuals() {
-        schemeChip.background = GradientDrawable().apply {
-            cornerRadius = 15f * density
-            setColor(palette.chipActiveBg)
-        }
-        schemeChip.setTextColor(palette.chipActiveFg)
-
-        helpcodeChip.background = GradientDrawable().apply {
-            cornerRadius = 15f * density
-            setColor(if (directHelpcodeOn) palette.chipActiveBg else palette.chipInactiveBg)
-        }
-        helpcodeChip.setTextColor(if (directHelpcodeOn) palette.chipActiveFg else palette.chipInactiveFg)
     }
 
     fun setExpanded(isExpanded: Boolean) {
