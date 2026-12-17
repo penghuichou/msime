@@ -705,8 +705,8 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildSwitchRow("快速下滑按键输入符号", "在字母键上向下滑动快速输入角标符号", prefs.swipeDownSymbolEnabled) {
                 prefs.swipeDownSymbolEnabled = it
             })
-            val sensLabels = arrayOf("低（防误触）", "正常", "高（更灵敏）")
-            box.addView(buildChoiceRow("下滑输入灵敏度", sensLabels, prefs.swipeDownSensitivity) { idx ->
+            val sensLabels = arrayOf("低", "正常", "高")
+            box.addView(buildChoiceRow("下滑输入灵敏度（低更防误触，高更灵敏）", sensLabels, prefs.swipeDownSensitivity) { idx ->
                 prefs.swipeDownSensitivity = idx
             })
         })
@@ -876,8 +876,11 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(palette.settingsSubtitle)
             setPadding(0, 0, 0, dp(6))
         })
-        val group = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val rbs = options.map { createRadio(it) }
+        val group = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val rbs = options.map { createRadio(it).apply { maxLines = 1 } }
         rbs.forEach { rb ->
             group.addView(rb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }

@@ -1127,7 +1127,16 @@ class MsimeLiteService : InputMethodService() {
                 )
             )
 
-        currentImeAction = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val imeOpts = info?.imeOptions ?: 0
+        val noEnterAction = (imeOpts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val isMultiLine = cls == InputType.TYPE_CLASS_TEXT &&
+            (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val rawAction = imeOpts and EditorInfo.IME_MASK_ACTION
+        currentImeAction = if (noEnterAction || (isMultiLine && rawAction == EditorInfo.IME_ACTION_DONE)) {
+            EditorInfo.IME_ACTION_NONE
+        } else {
+            rawAction
+        }
         currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shiftState = ShiftState.OFF

@@ -18,9 +18,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.8.0，Release 将自动附加时间戳编号）'
+        description: 'APK 基础版本号（如 0.8.1，Release 将自动附加时间戳编号）'
         required: false
-        default: '0.8.0'
+        default: '0.8.1'
         type: string
   workflow_call:
     inputs:
@@ -35,7 +35,7 @@ on:
         type: boolean
       version_name:
         required: false
-        default: '0.8.0'
+        default: '0.8.1'
         type: string
       release_note_extra:
         required: false
@@ -231,7 +231,7 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.8.0' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.8.1' }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
           MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}
