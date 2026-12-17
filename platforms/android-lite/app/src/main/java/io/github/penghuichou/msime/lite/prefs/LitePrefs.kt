@@ -322,14 +322,26 @@ class LitePrefs(context: Context) {
         get() = prefs.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20).coerceIn(15, 26)
         set(value) = prefs.edit().putInt(KEY_CANDIDATE_FONT_SIZE_SP, value.coerceIn(15, 26)).apply()
 
-    /** Ordered list of 5 pinned toolbar tool IDs */
+    /** 顶部 5 槽工具栏顺序（首次升级自动将旧默认「设置」替换为「表情」，把「设置」放进功能抽屉） */
     var toolbarToolIds: List<String>
         get() {
             val raw = prefs.getString(KEY_TOOLBAR_TOOLS, "") ?: ""
-            return raw.split(",").filter { it.isNotBlank() }
+            val list = raw.split(",").filter { it.isNotBlank() }.toMutableList()
+            if (!prefs.getBoolean(KEY_TOOLBAR_MIGRATED_EMOJI_V1, false)) {
+                prefs.edit().putBoolean(KEY_TOOLBAR_MIGRATED_EMOJI_V1, true).apply()
+                val settingsIdx = list.indexOf("settings")
+                if (settingsIdx >= 0 && "emoji" !in list) {
+                    list[settingsIdx] = "emoji"
+                    prefs.edit().putString(KEY_TOOLBAR_TOOLS, list.joinToString(",")).apply()
+                }
+            }
+            return list
         }
         set(value) {
-            prefs.edit().putString(KEY_TOOLBAR_TOOLS, value.joinToString(",")).apply()
+            prefs.edit()
+                .putString(KEY_TOOLBAR_TOOLS, value.joinToString(","))
+                .putBoolean(KEY_TOOLBAR_MIGRATED_EMOJI_V1, true)
+                .apply()
         }
 
     fun getRecentEmojis(): List<String> {
@@ -487,6 +499,7 @@ class LitePrefs(context: Context) {
         private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
         private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
         private const val KEY_TOOLBAR_TOOLS = "toolbar_tools"
+        private const val KEY_TOOLBAR_MIGRATED_EMOJI_V1 = "toolbar_migrated_emoji_v1"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"
         private const val KEY_CONFIG_VERSION = "config_version"

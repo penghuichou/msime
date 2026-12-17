@@ -33,7 +33,7 @@ enum class ToolbarTool(
         const val TOOLBAR_SLOT_COUNT = 5
 
         val DEFAULT_PINNED: List<ToolbarTool> = listOf(
-            SETTINGS,
+            EMOJI,
             CLIPBOARD,
             TEXT_EDIT,
             UNDO,

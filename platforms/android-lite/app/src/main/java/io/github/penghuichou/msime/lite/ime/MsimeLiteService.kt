@@ -53,6 +53,7 @@ import io.github.penghuichou.msime.lite.ui.KeyActionType
 import io.github.penghuichou.msime.lite.ui.KeySpec
 import io.github.penghuichou.msime.lite.ui.KeyboardLayer
 import io.github.penghuichou.msime.lite.ui.KeyboardModel
+import io.github.penghuichou.msime.lite.ui.KeyboardPickerDialog
 import io.github.penghuichou.msime.lite.ui.QuickMenuPanelView
 import io.github.penghuichou.msime.lite.ui.ResizeOverlayView
 import io.github.penghuichou.msime.lite.ui.SchemeSwitcherPanelView
@@ -114,6 +115,7 @@ class MsimeLiteService : InputMethodService() {
     private lateinit var feedback: FeedbackManager
     private lateinit var palette: MonetPalette
     private lateinit var candidateActionPopup: CandidateActionPopup
+    private lateinit var keyboardPickerDialog: KeyboardPickerDialog
     private var clipboardManager: ClipboardManager? = null
 
     private var imeContainer: FrameLayout? = null
@@ -163,6 +165,7 @@ class MsimeLiteService : InputMethodService() {
     private var asciiPreferred = false
     private var numericField = false
     private var dateTimeField = false
+    private var userEnglishPreferred: Boolean? = null
     private var lastNavInsetBottom = 0
     private var lastNavInsetLeft = 0
     private var lastNavInsetRight = 0
@@ -177,6 +180,7 @@ class MsimeLiteService : InputMethodService() {
         feedback = FeedbackManager(this, prefs)
         palette = MonetPalette.resolve(this)
         candidateActionPopup = CandidateActionPopup(this)
+        keyboardPickerDialog = KeyboardPickerDialog(this, feedback)
         pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
@@ -186,6 +190,7 @@ class MsimeLiteService : InputMethodService() {
     override fun onDestroy() {
         super.onDestroy()
         candidateActionPopup.dismiss()
+        keyboardPickerDialog.dismiss()
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         feedback.release()
         cachedBgBitmap?.recycle()
@@ -334,10 +339,50 @@ class MsimeLiteService : InputMethodService() {
                 override fun onKeyLongPress(key: KeySpec) = handleKeyLongPress(key)
                 override fun onSpaceCursorMove(deltaSteps: Int) = handleSpaceCursorMove(deltaSteps)
                 override fun onSpaceLongPress() {
-                    // 对齐 Gboard：长按空格直接弹出 Android 系统原生「更改键盘」选择器
+                    // 弹出 Pixel Material 3 Expressive 居中「键盘」选择器：MSIME Lite 中/英置顶，下方仅展示其他真实键盘
                     commitPendingBeforeAction()
-                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-                    imm?.showInputMethodPicker()
+                    val token = keyboardView?.windowToken ?: window?.window?.decorView?.windowToken
+                    keyboardPickerDialog.show(
+                        windowToken = token,
+                        palette = palette,
+                        isEnglish = lastAlphaLayer == KeyboardLayer.ALPHA_EN,
+                        chineseSchemeLabel = prefs.activeChineseSchemeLabel(),
+                        listener = object : KeyboardPickerDialog.Listener {
+                            override fun onSelectChinese() {
+                                applySchemeSelection(prefs.scheme, prefs.shuangpinProfile, englishMode = false)
+                                setOverlay(ActiveOverlay.NONE)
+                            }
+
+                            override fun onSelectEnglish() {
+                                applySchemeSelection(prefs.scheme, prefs.shuangpinProfile, englishMode = true)
+                                setOverlay(ActiveOverlay.NONE)
+                            }
+
+                            override fun onSwitchToSystemIme(imeId: String) {
+                                val switched = runCatching {
+                                    switchInputMethod(imeId)
+                                    true
+                                }.getOrDefault(false)
+                                if (!switched) {
+                                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                                    imm?.showInputMethodPicker()
+                                }
+                            }
+
+                            override fun onOpenSystemImePicker() {
+                                val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                                imm?.showInputMethodPicker()
+                            }
+
+                            override fun onOpenSettings() {
+                                setOverlay(ActiveOverlay.NONE)
+                                val intent = Intent(this@MsimeLiteService, SettingsActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            }
+                        }
+                    )
                 }
 
                 override fun onBackspaceSwipeLeft() = handleBackspaceSwipeLeft()
@@ -821,6 +866,7 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun applySchemeSelection(scheme: String, shuangpinProfile: String, englishMode: Boolean) {
+        userEnglishPreferred = englishMode
         if (englishMode) {
             currentLayer = KeyboardLayer.ALPHA_EN
             lastAlphaLayer = KeyboardLayer.ALPHA_EN
@@ -1134,6 +1180,7 @@ class MsimeLiteService : InputMethodService() {
     override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
         super.onCurrentInputMethodSubtypeChanged(newSubtype)
         val wantEn = isEnglishSubtype(newSubtype)
+        userEnglishPreferred = wantEn
         lastAlphaLayer = if (wantEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         if (!numericField) {
             currentLayer = lastAlphaLayer
@@ -1195,8 +1242,8 @@ class MsimeLiteService : InputMethodService() {
         }
 
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        val subtypeEn = isEnglishSubtype(imm?.currentInputMethodSubtype)
-        lastAlphaLayer = if (asciiPreferred || subtypeEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
+        val preferEn = userEnglishPreferred ?: isEnglishSubtype(imm?.currentInputMethodSubtype)
+        lastAlphaLayer = if (asciiPreferred || preferEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         currentLayer = when {
             isPhoneClass -> KeyboardLayer.PHONE_PAD
             isNumberClass || isDateTimeClass -> KeyboardLayer.NUMPAD
@@ -1223,6 +1270,7 @@ class MsimeLiteService : InputMethodService() {
         super.onWindowHidden()
         removeDragGhost()
         candidateActionPopup.dismiss()
+        keyboardPickerDialog.dismiss()
         candidateBar?.dismissPreeditPopup()
     }
 
@@ -1230,6 +1278,7 @@ class MsimeLiteService : InputMethodService() {
         super.onFinishInputView(finishingInput)
         removeDragGhost()
         candidateActionPopup.dismiss()
+        keyboardPickerDialog.dismiss()
         setOverlay(ActiveOverlay.NONE)
         candidateBar?.dismissPreeditPopup()
         if (engineReady) {
@@ -1353,6 +1402,7 @@ class MsimeLiteService : InputMethodService() {
         commitPendingBeforeAction()
         setOverlay(ActiveOverlay.NONE)
         val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
+        userEnglishPreferred = nextEn
         currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shiftState = ShiftState.OFF

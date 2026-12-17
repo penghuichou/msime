@@ -3,6 +3,13 @@
 
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 允许在 Android 11+ 读取已启用的其他键盘输入法以便一键切换 -->
+    <queries>
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
+    </queries>
+
     <application
         android:name=".MsimeLiteApp"
         android:allowBackup="true"
