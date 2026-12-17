@@ -6,7 +6,7 @@
 pub mod engine_bridge;
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jstring, JNI_TRUE};
+use jni::sys::{jboolean, jfloat, jint, jstring, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::engine_bridge::{EngineManager, EngineResponse};
@@ -89,6 +89,88 @@ pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine
     let byte = (ch & 0x7f) as u8;
     let resp = ENGINE.input_char(byte, shift_only == JNI_TRUE);
     to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeInputTouchChar(
+    mut env: JNIEnv,
+    _class: JClass,
+    ch: jint,
+    shift_only: jboolean,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let byte = (ch & 0x7f) as u8;
+    let resp = ENGINE.input_touch_char(byte, shift_only == JNI_TRUE, x, y);
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeSetKeyGeometry(
+    mut env: JNIEnv,
+    _class: JClass,
+    geometry_json: JString,
+) -> jstring {
+    let resp = match get_string(&mut env, &geometry_json) {
+        Ok(json) => ENGINE.set_key_geometry(&json),
+        Err(e) => EngineResponse {
+            ok: false,
+            handled: false,
+            commit: None,
+            error: Some(e),
+            state: Default::default(),
+        },
+    };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativePinCandidate(
+    mut env: JNIEnv,
+    _class: JClass,
+    index: jint,
+) -> jstring {
+    let resp = if index < 0 {
+        EngineResponse {
+            ok: false,
+            handled: false,
+            commit: None,
+            error: Some("negative candidate index".to_owned()),
+            state: Default::default(),
+        }
+    } else {
+        ENGINE.pin_candidate(index as usize)
+    };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeRemoveCandidate(
+    mut env: JNIEnv,
+    _class: JClass,
+    index: jint,
+) -> jstring {
+    let resp = if index < 0 {
+        EngineResponse {
+            ok: false,
+            handled: false,
+            commit: None,
+            error: Some("negative candidate index".to_owned()),
+            state: Default::default(),
+        }
+    } else {
+        ENGINE.remove_candidate(index as usize)
+    };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeBalancePairedPunctuation(
+    _env: JNIEnv,
+    _class: JClass,
+    opening: jint,
+) {
+    ENGINE.balance_paired_punctuation((opening & 0x7f) as u8);
 }
 
 #[no_mangle]

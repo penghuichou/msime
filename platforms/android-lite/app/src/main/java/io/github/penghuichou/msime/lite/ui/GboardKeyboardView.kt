@@ -35,11 +35,12 @@ class GboardKeyboardView(
 ) : View(context) {
 
     interface Listener {
-        fun onKeyTap(key: KeySpec)
+        fun onKeyTap(key: KeySpec, touchX: Float, touchY: Float)
         fun onKeyLongPress(key: KeySpec)
         fun onSpaceCursorMove(deltaSteps: Int)
         fun onSpaceLongPress()
         fun onBackspaceSwipeLeft()
+        fun onKeyGeometryChanged(geometryJson: String)
     }
 
     private data class LaidOutKey(
@@ -79,20 +80,39 @@ class GboardKeyboardView(
     private var pressedKey: LaidOutKey? = null
     private var downX = 0f
     private var downY = 0f
+    private var lastTouchX = -1f
+    private var lastTouchY = -1f
     private var downTimeMs = 0L
     private var longPressTriggered = false
     private var swipeDownArmed = false
     private var spaceSliding = false
     private var spaceLastStepX = 0f
     private var backspaceSwiped = false
+    private var geometrySeq = 0
+    private var lastGeometrySignature = ""
 
     private val spaceStepPx = 12f * density
     private val backspaceSwipeThresholdPx = 44f * density
-    private val swipeDownThresholdPx = 32f * density
-    private val swipeDownFastThresholdPx = 42f * density
     private val swipeDownLockPx = 14f * density
     private val swipeDownCancelPx = 16f * density
-    private val swipeDownMinHoldMs = 55L
+
+    private fun swipeDownThresholdPx(): Float = when (prefs.swipeDownSensitivity) {
+        0 -> 38f * density
+        2 -> 24f * density
+        else -> 32f * density
+    }
+
+    private fun swipeDownFastThresholdPx(): Float = when (prefs.swipeDownSensitivity) {
+        0 -> 50f * density
+        2 -> 32f * density
+        else -> 42f * density
+    }
+
+    private fun swipeDownMinHoldMs(): Long = when (prefs.swipeDownSensitivity) {
+        0 -> 70L
+        2 -> 35L
+        else -> 55L
+    }
 
     private val longPressRunnable = Runnable {
         val k = pressedKey ?: return@Runnable
@@ -109,6 +129,9 @@ class GboardKeyboardView(
             return@Runnable
         }
         if (k.spec.longPressText.isNotEmpty()) {
+            if (k.spec.action == KeyActionType.CHAR && !prefs.longPressSymbolEnabled) {
+                return@Runnable
+            }
             longPressTriggered = true
             feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
             if (prefs.keyPopupEnabled) {
@@ -123,13 +146,13 @@ class GboardKeyboardView(
             val k = pressedKey ?: return
             if (k.spec.action != KeyActionType.BACKSPACE) return
             feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
-            listener?.onKeyTap(k.spec)
+            listener?.onKeyTap(k.spec, -1f, -1f)
             handler.postDelayed(this, 55L)
         }
     }
 
     private fun startBackspaceRepeat() {
-        listener?.onKeyTap(pressedKey!!.spec)
+        listener?.onKeyTap(pressedKey!!.spec, -1f, -1f)
         handler.postDelayed(backspaceRepeatRunnable, 85L)
     }
 
@@ -212,6 +235,41 @@ class GboardKeyboardView(
             }
         }
         laidOutKeys = out
+        emitKeyGeometryIfChanged(w, h, out)
+    }
+
+    private fun emitKeyGeometryIfChanged(w: Int, h: Int, keys: List<LaidOutKey>) {
+        val rectsByLetter = arrayOfNulls<RectF>(26)
+        var count = 0
+        for (item in keys) {
+            if (item.spec.action != KeyActionType.CHAR) continue
+            val lower = item.spec.primaryChar.lowercaseChar()
+            if (lower in 'a'..'z') {
+                val idx = lower - 'a'
+                if (rectsByLetter[idx] == null) {
+                    rectsByLetter[idx] = item.drawRect
+                    count++
+                }
+            }
+        }
+        if (count != 26) return
+        val sig = "${w}x${h}_${rectsByLetter[0]?.left?.toInt()}_${rectsByLetter[25]?.right?.toInt()}"
+        if (sig == lastGeometrySignature) return
+        lastGeometrySignature = sig
+        geometrySeq++
+        val sb = StringBuilder(768)
+        sb.append("{\"id\":").append(geometrySeq).append(",\"keys\":[")
+        for (i in 0 until 26) {
+            if (i > 0) sb.append(',')
+            val r = rectsByLetter[i]!!
+            sb.append('[')
+                .append(r.centerX()).append(',')
+                .append(r.centerY()).append(',')
+                .append(r.width()).append(',')
+                .append(r.height()).append(']')
+        }
+        sb.append("]}")
+        listener?.onKeyGeometryChanged(sb.toString())
     }
 
     private fun getIcon(resId: Int): Drawable? {
@@ -292,6 +350,8 @@ class GboardKeyboardView(
         activePointerId = pointerId
         downX = x
         downY = y
+        lastTouchX = x
+        lastTouchY = y
         downTimeMs = SystemClock.uptimeMillis()
         longPressTriggered = false
         swipeDownArmed = false
@@ -313,7 +373,7 @@ class GboardKeyboardView(
             val delay = when (hit.spec.action) {
                 KeyActionType.BACKSPACE -> 340L
                 KeyActionType.SPACE -> 420L
-                else -> 360L
+                else -> prefs.longPressDelayMs.toLong()
             }
             handler.postDelayed(longPressRunnable, delay)
         }
@@ -325,6 +385,8 @@ class GboardKeyboardView(
         popupPreview.dismiss()
         val k = pressedKey
         val wasSwipeDown = swipeDownArmed
+        val tx = lastTouchX
+        val ty = lastTouchY
         val shouldEmit = commitKey && k != null && !longPressTriggered && !spaceSliding && !backspaceSwiped
         pressedKey = null
         swipeDownArmed = false
@@ -333,7 +395,7 @@ class GboardKeyboardView(
             if (wasSwipeDown) {
                 listener?.onKeyLongPress(k.spec)
             } else {
-                listener?.onKeyTap(k.spec)
+                listener?.onKeyTap(k.spec, tx, ty)
             }
         }
     }
@@ -364,6 +426,8 @@ class GboardKeyboardView(
                 if (ptrIdx < 0) return true
                 val x = event.getX(ptrIdx)
                 val y = event.getY(ptrIdx)
+                lastTouchX = x
+                lastTouchY = y
                 val k = pressedKey ?: return true
 
                 if (k.spec.action == KeyActionType.SPACE) {
@@ -405,7 +469,7 @@ class GboardKeyboardView(
                     val holdMs = SystemClock.uptimeMillis() - downTimeMs
                     val verticalCone = dy > dx * 1.55f
                     if (!swipeDownArmed && verticalCone &&
-                        ((dy > swipeDownThresholdPx && holdMs >= swipeDownMinHoldMs) || dy > swipeDownFastThresholdPx)
+                        ((dy > swipeDownThresholdPx() && holdMs >= swipeDownMinHoldMs()) || dy > swipeDownFastThresholdPx())
                     ) {
                         swipeDownArmed = true
                         handler.removeCallbacks(longPressRunnable)
@@ -441,7 +505,7 @@ class GboardKeyboardView(
                         downY = y
                         downTimeMs = SystemClock.uptimeMillis()
                         handler.removeCallbacks(longPressRunnable)
-                        handler.postDelayed(longPressRunnable, 360L)
+                        handler.postDelayed(longPressRunnable, prefs.longPressDelayMs.toLong())
                         if (prefs.keyPopupEnabled) {
                             popupPreview.show(this, movedHit.drawRect, movedHit.spec.label)
                         }

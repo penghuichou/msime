@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 class LitePrefs(context: Context) {
     private val prefs: SharedPreferences =
@@ -122,6 +123,164 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    /** "linear" | "halve" | "promote" | "pin" | "disabled" */
+    var frequencyMode: String
+        get() = prefs.getString(KEY_FREQUENCY_MODE, FREQ_LINEAR) ?: FREQ_LINEAR
+        set(value) {
+            prefs.edit().putString(KEY_FREQUENCY_MODE, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** 1..10 commits before frequency shift triggers (default 2) */
+    var frequencyTriggerCount: Int
+        get() = prefs.getInt(KEY_FREQUENCY_TRIGGER_COUNT, 2).coerceIn(1, 10)
+        set(value) {
+            prefs.edit().putInt(KEY_FREQUENCY_TRIGGER_COUNT, value.coerceIn(1, 10)).apply()
+            bumpConfigVersion()
+        }
+
+    /** 1..10 slots moved forward per trigger in Linear mode (default 1) */
+    var frequencyLinearStep: Int
+        get() = prefs.getInt(KEY_FREQUENCY_LINEAR_STEP, 1).coerceIn(1, 10)
+        set(value) {
+            prefs.edit().putInt(KEY_FREQUENCY_LINEAR_STEP, value.coerceIn(1, 10)).apply()
+            bumpConfigVersion()
+        }
+
+    var nextWordPrediction: Boolean
+        get() = prefs.getBoolean(KEY_NEXT_WORD_PREDICTION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_NEXT_WORD_PREDICTION, value).apply()
+            bumpConfigVersion()
+        }
+
+    var touchCorrection: Boolean
+        get() = prefs.getBoolean(KEY_TOUCH_CORRECTION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TOUCH_CORRECTION, value).apply()
+            bumpConfigVersion()
+        }
+
+    var autocorrectTransposition: Boolean
+        get() = prefs.getBoolean(KEY_AUTOCORRECT_TRANSPOSITION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTOCORRECT_TRANSPOSITION, value).apply()
+            bumpConfigVersion()
+        }
+
+    var autocorrectNeighbor: Boolean
+        get() = prefs.getBoolean(KEY_AUTOCORRECT_NEIGHBOR, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTOCORRECT_NEIGHBOR, value).apply()
+            bumpConfigVersion()
+        }
+
+    var autocorrectMissingExtra: Boolean
+        get() = prefs.getBoolean(KEY_AUTOCORRECT_MISSING_EXTRA, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTOCORRECT_MISSING_EXTRA, value).apply()
+            bumpConfigVersion()
+        }
+
+    var englishAutoCapitalize: Boolean
+        get() = prefs.getBoolean(KEY_EN_AUTO_CAP, true)
+        set(value) = prefs.edit().putBoolean(KEY_EN_AUTO_CAP, value).apply()
+
+    var pairedPunctZh: Boolean
+        get() = prefs.getBoolean(KEY_PAIRED_PUNCT_ZH, true)
+        set(value) = prefs.edit().putBoolean(KEY_PAIRED_PUNCT_ZH, value).apply()
+
+    var pairedPunctEn: Boolean
+        get() = prefs.getBoolean(KEY_PAIRED_PUNCT_EN, true)
+        set(value) = prefs.edit().putBoolean(KEY_PAIRED_PUNCT_EN, value).apply()
+
+    /** 盘古之白：中文与英文/数字之间自动插入空格 */
+    var autoSpaceCjkAscii: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SPACE_CJK_ASCII, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SPACE_CJK_ASCII, value).apply()
+
+    var doubleSpacePeriod: Boolean
+        get() = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, false)
+        set(value) = prefs.edit().putBoolean(KEY_DOUBLE_SPACE_PERIOD, value).apply()
+
+    var enSpaceAfterPunct: Boolean
+        get() = prefs.getBoolean(KEY_EN_SPACE_AFTER_PUNCT, true)
+        set(value) = prefs.edit().putBoolean(KEY_EN_SPACE_AFTER_PUNCT, value).apply()
+
+    var autoSwitchAfterApostrophe: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SWITCH_AFTER_APOSTROPHE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SWITCH_AFTER_APOSTROPHE, value).apply()
+
+    var longPressSymbolEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LONG_PRESS_SYMBOL, true)
+        set(value) = prefs.edit().putBoolean(KEY_LONG_PRESS_SYMBOL, value).apply()
+
+    /** 200..550 ms (default 360ms) */
+    var longPressDelayMs: Int
+        get() = prefs.getInt(KEY_LONG_PRESS_DELAY_MS, 360).coerceIn(200, 550)
+        set(value) = prefs.edit().putInt(KEY_LONG_PRESS_DELAY_MS, value.coerceIn(200, 550)).apply()
+
+    /** 0 = 低 (防误触), 1 = 正常, 2 = 高 (灵敏) */
+    var swipeDownSensitivity: Int
+        get() = prefs.getInt(KEY_SWIPE_DOWN_SENSITIVITY, 1).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt(KEY_SWIPE_DOWN_SENSITIVITY, value.coerceIn(0, 2)).apply()
+
+    /** "off" | "left" | "right" */
+    var oneHandedMode: String
+        get() = prefs.getString(KEY_ONE_HANDED_MODE, ONE_HANDED_OFF) ?: ONE_HANDED_OFF
+        set(value) = prefs.edit().putString(KEY_ONE_HANDED_MODE, value).apply()
+
+    /** "monet" | "default_blue" | "pure_light" | "amoled_dark" | "slate_dark" | "ocean_blue" | "forest_green" | "teal" | "crimson" | "warm_sand" | "custom_image" */
+    var themePreset: String
+        get() = prefs.getString(KEY_THEME_PRESET, THEME_MONET) ?: THEME_MONET
+        set(value) = prefs.edit().putString(KEY_THEME_PRESET, value).apply()
+
+    /** "system" | "light" | "dark" */
+    var themeDarkMode: String
+        get() = prefs.getString(KEY_THEME_DARK_MODE, DARK_MODE_SYSTEM) ?: DARK_MODE_SYSTEM
+        set(value) = prefs.edit().putString(KEY_THEME_DARK_MODE, value).apply()
+
+    /** Scrim darkness over custom background image (10..85%, default 45%) */
+    var customBgDimPercent: Int
+        get() = prefs.getInt(KEY_CUSTOM_BG_DIM, 45).coerceIn(10, 85)
+        set(value) = prefs.edit().putInt(KEY_CUSTOM_BG_DIM, value.coerceIn(10, 85)).apply()
+
+    /** Keycap opacity over custom background image (25..95%, default 68%) */
+    var customBgKeyAlphaPercent: Int
+        get() = prefs.getInt(KEY_CUSTOM_BG_KEY_ALPHA, 68).coerceIn(25, 95)
+        set(value) = prefs.edit().putInt(KEY_CUSTOM_BG_KEY_ALPHA, value.coerceIn(25, 95)).apply()
+
+    fun frequencyModeLabel(): String = when (frequencyMode) {
+        FREQ_LINEAR -> "线性前移(${frequencyTriggerCount}次移${frequencyLinearStep}位)"
+        FREQ_HALVE -> "折半前移(${frequencyTriggerCount}次)"
+        FREQ_PROMOTE -> "平滑提权(${frequencyTriggerCount}次)"
+        FREQ_PIN -> "选满置顶(${frequencyTriggerCount}次)"
+        else -> "已关闭"
+    }
+
+    fun themeSummaryLabel(): String {
+        val presetName = when (themePreset) {
+            THEME_MONET -> "动态颜色"
+            THEME_DEFAULT_BLUE -> "经典默认"
+            THEME_PURE_LIGHT -> "纯净浅白"
+            THEME_AMOLED_DARK -> "极夜纯黑"
+            THEME_SLATE_DARK -> "岩灰深色"
+            THEME_OCEAN_BLUE -> "海湾蓝"
+            THEME_FOREST_GREEN -> "森林绿"
+            THEME_TEAL -> "青碧"
+            THEME_CRIMSON -> "绯红"
+            THEME_WARM_SAND -> "暖沙"
+            THEME_CUSTOM_IMAGE -> "自定义图片"
+            else -> "动态颜色"
+        }
+        val modeName = when (themeDarkMode) {
+            DARK_MODE_LIGHT -> "浅色"
+            DARK_MODE_DARK -> "深色"
+            else -> "跟随系统"
+        }
+        return "$presetName · $modeName"
+    }
+
     var hapticsEnabled: Boolean
         get() = prefs.getBoolean(KEY_HAPTICS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, value).apply()
@@ -231,6 +390,14 @@ class LitePrefs(context: Context) {
         put("mixedEmoji", mixedEmoji)
         put("mixedEnglish", mixedEnglish)
         put("englishMinLen", englishMinLen)
+        put("frequencyMode", frequencyMode)
+        put("frequencyTriggerCount", frequencyTriggerCount)
+        put("frequencyLinearStep", frequencyLinearStep)
+        put("nextWordPrediction", nextWordPrediction)
+        put("touchCorrection", touchCorrection)
+        put("autocorrectTransposition", autocorrectTransposition)
+        put("autocorrectNeighbor", autocorrectNeighbor)
+        put("autocorrectMissingExtra", autocorrectMissingExtra)
     }.toString()
 
     companion object {
@@ -241,6 +408,35 @@ class LitePrefs(context: Context) {
         const val PROFILE_ZIRANMA = "ziranma"
         const val HELPCODE_XIAOHE = "xiaohe"
         const val HELPCODE_ZIRANMA = "ziranma"
+
+        const val FREQ_LINEAR = "linear"
+        const val FREQ_HALVE = "halve"
+        const val FREQ_PROMOTE = "promote"
+        const val FREQ_PIN = "pin"
+        const val FREQ_DISABLED = "disabled"
+
+        const val ONE_HANDED_OFF = "off"
+        const val ONE_HANDED_LEFT = "left"
+        const val ONE_HANDED_RIGHT = "right"
+
+        const val DARK_MODE_SYSTEM = "system"
+        const val DARK_MODE_LIGHT = "light"
+        const val DARK_MODE_DARK = "dark"
+
+        const val THEME_MONET = "monet"
+        const val THEME_DEFAULT_BLUE = "default_blue"
+        const val THEME_PURE_LIGHT = "pure_light"
+        const val THEME_AMOLED_DARK = "amoled_dark"
+        const val THEME_SLATE_DARK = "slate_dark"
+        const val THEME_OCEAN_BLUE = "ocean_blue"
+        const val THEME_FOREST_GREEN = "forest_green"
+        const val THEME_TEAL = "teal"
+        const val THEME_CRIMSON = "crimson"
+        const val THEME_WARM_SAND = "warm_sand"
+        const val THEME_CUSTOM_IMAGE = "custom_image"
+
+        fun customBackgroundFile(context: Context): File =
+            File(File(context.filesDir, "msime-lite").apply { mkdirs() }, "theme_bg.jpg")
 
         private const val DEFAULT_RECENT_EMOJIS = "😂|😊|❤️|👍|😭|🙏|🔥|🎉|😍|🤣|😅|🤔|👌|✨|🥰|😎|😁|🙌|💯|👏|🤗|😴|🥳|🤩"
 
@@ -258,6 +454,29 @@ class LitePrefs(context: Context) {
         private const val KEY_MIXED_EMOJI = "mixed_emoji"
         private const val KEY_MIXED_ENGLISH = "mixed_english"
         private const val KEY_ENGLISH_MIN_LEN = "english_min_len"
+        private const val KEY_FREQUENCY_MODE = "frequency_mode"
+        private const val KEY_FREQUENCY_TRIGGER_COUNT = "frequency_trigger_count"
+        private const val KEY_FREQUENCY_LINEAR_STEP = "frequency_linear_step"
+        private const val KEY_NEXT_WORD_PREDICTION = "next_word_prediction"
+        private const val KEY_TOUCH_CORRECTION = "touch_correction"
+        private const val KEY_AUTOCORRECT_TRANSPOSITION = "autocorrect_transposition"
+        private const val KEY_AUTOCORRECT_NEIGHBOR = "autocorrect_neighbor"
+        private const val KEY_AUTOCORRECT_MISSING_EXTRA = "autocorrect_missing_extra"
+        private const val KEY_EN_AUTO_CAP = "en_auto_cap"
+        private const val KEY_PAIRED_PUNCT_ZH = "paired_punct_zh"
+        private const val KEY_PAIRED_PUNCT_EN = "paired_punct_en"
+        private const val KEY_AUTO_SPACE_CJK_ASCII = "auto_space_cjk_ascii"
+        private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+        private const val KEY_EN_SPACE_AFTER_PUNCT = "en_space_after_punct"
+        private const val KEY_AUTO_SWITCH_AFTER_APOSTROPHE = "auto_switch_after_apostrophe"
+        private const val KEY_LONG_PRESS_SYMBOL = "long_press_symbol"
+        private const val KEY_LONG_PRESS_DELAY_MS = "long_press_delay_ms"
+        private const val KEY_SWIPE_DOWN_SENSITIVITY = "swipe_down_sensitivity"
+        private const val KEY_ONE_HANDED_MODE = "one_handed_mode"
+        private const val KEY_THEME_PRESET = "theme_preset"
+        private const val KEY_THEME_DARK_MODE = "theme_dark_mode"
+        private const val KEY_CUSTOM_BG_DIM = "custom_bg_dim"
+        private const val KEY_CUSTOM_BG_KEY_ALPHA = "custom_bg_key_alpha"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_HAPTICS_STRENGTH = "haptics_strength"
         private const val KEY_SOUND_ENABLED = "sound_enabled"

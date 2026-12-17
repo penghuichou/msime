@@ -43,7 +43,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
     interface Listener {
         fun onCandidateClick(index: Int)
-        fun onCandidateLongClick(index: Int)
+        fun onCandidateLongClick(anchor: View, item: CandidateItem)
         fun onToggleExpandCandidates()
         fun onLeftActionClick()
         fun onToolbarToolClick(tool: ToolbarTool)
@@ -373,7 +373,9 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     fun applyPalette(newPalette: MonetPalette) {
         palette = newPalette
         setBackgroundColor(newPalette.keyboardBg)
-        preeditBackground.setColor(newPalette.keyboardBg)
+        preeditBackground.setColor(
+            if (newPalette.hasCustomBgImage) 0xDD181A1E.toInt() else newPalette.keyboardBg
+        )
         preeditBubbleView.setTextColor(newPalette.candidateText)
         statusTextView.setTextColor(newPalette.toolbarIcon)
         expandBtn.setColorFilter(newPalette.toolbarIcon)
@@ -507,8 +509,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
                 text = ssb
                 setTextColor(if (pos == 0) palette.candidateFirstText else palette.candidateText)
                 setOnClickListener { listener?.onCandidateClick(item.index) }
-                setOnLongClickListener {
-                    listener?.onCandidateLongClick(item.index)
+                setOnLongClickListener { v ->
+                    listener?.onCandidateLongClick(v, item)
                     true
                 }
             }

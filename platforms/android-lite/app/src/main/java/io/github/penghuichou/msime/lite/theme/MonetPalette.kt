@@ -8,10 +8,13 @@ import androidx.core.graphics.ColorUtils
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
 import io.github.penghuichou.msime.lite.R
+import io.github.penghuichou.msime.lite.prefs.LitePrefs
 
 /**
- * Resolves Pixel Gboard-faithful Material You (Monet) dynamic color tokens on Android 12+,
- * automatically following system wallpaper and dark/light mode.
+ * Resolves Gboard-faithful themes:
+ * - Material You (Monet) dynamic wallpaper colors with Follow System / Force Light / Force Dark
+ * - Classic Google Blue & 8 curated solid color presets
+ * - Custom user background image with configurable scrim dimness & keycap opacity
  */
 data class MonetPalette(
     val isDark: Boolean,
@@ -44,14 +47,221 @@ data class MonetPalette(
     val settingsTitle: Int,
     val settingsSubtitle: Int,
     val settingsIcon: Int,
+    val hasCustomBgImage: Boolean = false,
+    val customBgScrimColor: Int = Color.TRANSPARENT,
 ) {
     companion object {
         fun resolve(baseContext: Context): MonetPalette {
-            val themed = DynamicColors.wrapContextIfAvailable(
-                ContextThemeWrapper(baseContext, R.style.Theme_MsimeLite)
+            val prefs = LitePrefs(baseContext)
+            val systemDark =
+                (baseContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            val effectiveDark = when (prefs.themeDarkMode) {
+                LitePrefs.DARK_MODE_LIGHT -> false
+                LitePrefs.DARK_MODE_DARK -> true
+                else -> systemDark
+            }
+
+            // Build Monet base (used for Settings UI and Monet / Custom Image presets)
+            val monetBase = resolveMonetBase(baseContext, effectiveDark)
+
+            val preset = prefs.themePreset
+            if (preset == LitePrefs.THEME_MONET) {
+                return monetBase
+            }
+
+            if (preset == LitePrefs.THEME_CUSTOM_IMAGE && LitePrefs.customBackgroundFile(baseContext).isFile) {
+                val dimAlpha = (prefs.customBgDimPercent * 255 / 100).coerceIn(20, 225)
+                val keyAlpha = (prefs.customBgKeyAlphaPercent * 255 / 100).coerceIn(60, 245)
+                val scrimColor = Color.argb(dimAlpha, 0, 0, 0)
+                val keyNormal = ColorUtils.setAlphaComponent(Color.parseColor("#2A2C30"), keyAlpha)
+                val keyPressed = ColorUtils.setAlphaComponent(Color.parseColor("#474A52"), (keyAlpha + 30).coerceAtMost(250))
+                val keyFn = ColorUtils.setAlphaComponent(Color.parseColor("#1D1F23"), (keyAlpha + 15).coerceAtMost(248))
+                val keyEnter = ColorUtils.setAlphaComponent(monetBase.keyEnterBg, (keyAlpha + 35).coerceAtMost(250))
+                return monetBase.copy(
+                    isDark = true,
+                    keyboardBg = Color.TRANSPARENT,
+                    keyNormalBg = keyNormal,
+                    keyNormalPressedBg = keyPressed,
+                    keyFnBg = keyFn,
+                    keyFnPressedBg = keyPressed,
+                    keyPillBg = keyFn,
+                    keyPillPressedBg = keyPressed,
+                    keyPillFg = Color.WHITE,
+                    keyEnterBg = keyEnter,
+                    keyEnterPressedBg = keyPressed,
+                    keyEnterFg = Color.WHITE,
+                    keyText = Color.WHITE,
+                    keyHintText = ColorUtils.setAlphaComponent(Color.WHITE, 200),
+                    toolbarIcon = ColorUtils.setAlphaComponent(Color.WHITE, 225),
+                    candidateText = Color.WHITE,
+                    candidateFirstText = Color.parseColor("#A8C7FA"),
+                    candidateAnnotationText = ColorUtils.setAlphaComponent(Color.WHITE, 180),
+                    hasCustomBgImage = true,
+                    customBgScrimColor = scrimColor,
+                )
+            }
+
+            return when (preset) {
+                LitePrefs.THEME_DEFAULT_BLUE -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = effectiveDark,
+                    kbBg = if (effectiveDark) "#1B1C1F" else "#ECEFF4",
+                    keyNormal = if (effectiveDark) "#2F3136" else "#FFFFFF",
+                    keyFn = if (effectiveDark) "#25272C" else "#D8E0EB",
+                    enterBg = if (effectiveDark) "#4C8DF6" else "#1A73E8",
+                    enterFg = "#FFFFFF",
+                    accent = if (effectiveDark) "#8AB4F8" else "#1A73E8",
+                )
+
+                LitePrefs.THEME_PURE_LIGHT -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = false,
+                    kbBg = "#F5F6F8",
+                    keyNormal = "#FFFFFF",
+                    keyFn = "#E3E6EC",
+                    enterBg = "#1A73E8",
+                    enterFg = "#FFFFFF",
+                    accent = "#1A73E8",
+                )
+
+                LitePrefs.THEME_AMOLED_DARK -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#000000",
+                    keyNormal = "#1C1D20",
+                    keyFn = "#121316",
+                    enterBg = "#3B5BDB",
+                    enterFg = "#FFFFFF",
+                    accent = "#8AB4F8",
+                )
+
+                LitePrefs.THEME_SLATE_DARK -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#263238",
+                    keyNormal = "#37474F",
+                    keyFn = "#2E3B42",
+                    enterBg = "#4DB6AC",
+                    enterFg = "#00251A",
+                    accent = "#80CBC4",
+                )
+
+                LitePrefs.THEME_OCEAN_BLUE -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#134E8E",
+                    keyNormal = "#1E60A8",
+                    keyFn = "#175496",
+                    enterBg = "#64B5F6",
+                    enterFg = "#0D2B4E",
+                    accent = "#BBDEFB",
+                )
+
+                LitePrefs.THEME_FOREST_GREEN -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#2E6930",
+                    keyNormal = "#3B7E3E",
+                    keyFn = "#326F35",
+                    enterBg = "#A5D6A7",
+                    enterFg = "#123514",
+                    accent = "#C8E6C9",
+                )
+
+                LitePrefs.THEME_TEAL -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#005B52",
+                    keyNormal = "#006F64",
+                    keyFn = "#006157",
+                    enterBg = "#80CBC4",
+                    enterFg = "#002B26",
+                    accent = "#B2DFDB",
+                )
+
+                LitePrefs.THEME_CRIMSON -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = true,
+                    kbBg = "#9A1C1C",
+                    keyNormal = "#B42626",
+                    keyFn = "#A11F1F",
+                    enterBg = "#FFCDD2",
+                    enterFg = "#520A0A",
+                    accent = "#FFCDD2",
+                )
+
+                LitePrefs.THEME_WARM_SAND -> buildPreset(
+                    monetBase = monetBase,
+                    isDark = false,
+                    kbBg = "#EFE9E0",
+                    keyNormal = "#FBF8F3",
+                    keyFn = "#E1D7C8",
+                    enterBg = "#8C6D46",
+                    enterFg = "#FFFFFF",
+                    accent = "#7A5B36",
+                )
+
+                else -> monetBase
+            }
+        }
+
+        private fun buildPreset(
+            monetBase: MonetPalette,
+            isDark: Boolean,
+            kbBg: String,
+            keyNormal: String,
+            keyFn: String,
+            enterBg: String,
+            enterFg: String,
+            accent: String,
+        ): MonetPalette {
+            val kb = Color.parseColor(kbBg)
+            val kn = Color.parseColor(keyNormal)
+            val kf = Color.parseColor(keyFn)
+            val ke = Color.parseColor(enterBg)
+            val kef = Color.parseColor(enterFg)
+            val acc = Color.parseColor(accent)
+            val textColor = if (isDark) Color.WHITE else Color.parseColor("#1F1F1F")
+            val subText = if (isDark) ColorUtils.setAlphaComponent(Color.WHITE, 200) else Color.parseColor("#5C6066")
+
+            return monetBase.copy(
+                isDark = isDark,
+                keyboardBg = kb,
+                keyNormalBg = kn,
+                keyNormalPressedBg = ColorUtils.blendARGB(kn, textColor, 0.18f),
+                keyFnBg = kf,
+                keyFnPressedBg = ColorUtils.blendARGB(kf, textColor, 0.18f),
+                keyPillBg = kf,
+                keyPillPressedBg = ColorUtils.blendARGB(kf, textColor, 0.18f),
+                keyPillFg = textColor,
+                keyEnterBg = ke,
+                keyEnterPressedBg = ColorUtils.blendARGB(ke, textColor, 0.18f),
+                keyEnterFg = kef,
+                keyText = textColor,
+                keyHintText = ColorUtils.setAlphaComponent(subText, 210),
+                toolbarIcon = subText,
+                candidateText = textColor,
+                candidateFirstText = acc,
+                candidateAnnotationText = ColorUtils.setAlphaComponent(subText, 190),
+                chipActiveBg = ke,
+                chipActiveFg = kef,
+                chipInactiveBg = kf,
+                chipInactiveFg = subText,
+                popupBg = ke,
+                popupFg = kef,
+                divider = ColorUtils.setAlphaComponent(subText, 55),
             )
-            val nightMask = baseContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            val isDark = nightMask == Configuration.UI_MODE_NIGHT_YES
+        }
+
+        private fun resolveMonetBase(baseContext: Context, isDark: Boolean): MonetPalette {
+            val cfg = Configuration(baseContext.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    if (isDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            val modeContext = baseContext.createConfigurationContext(cfg)
+            val themed = DynamicColors.wrapContextIfAvailable(
+                ContextThemeWrapper(modeContext, R.style.Theme_MsimeLite)
+            )
 
             val surface = MaterialColors.getColor(
                 themed,
@@ -119,8 +329,6 @@ data class MonetPalette(
                 if (isDark) Color.parseColor("#AEB4BE") else Color.parseColor("#5E636B")
             )
 
-            // Pixel Gboard dark & light tonal hierarchy:
-            // Crisp separation between deep Monet canvas and elevated keycaps + high-clarity key text.
             val kbBg = if (isDark) {
                 ColorUtils.blendARGB(surfaceLowest, surfaceContainerLow, 0.55f)
             } else {

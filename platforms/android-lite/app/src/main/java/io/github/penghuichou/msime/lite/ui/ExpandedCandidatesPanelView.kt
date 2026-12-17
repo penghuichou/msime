@@ -38,7 +38,7 @@ class ExpandedCandidatesPanelView(
 
     interface Listener {
         fun onSelectCandidate(index: Int)
-        fun onSelectCandidateFirstChar(index: Int)
+        fun onCandidateLongClick(anchor: View, item: CandidateItem)
         fun onBackspace()
         fun onEnter()
     }
@@ -320,9 +320,9 @@ class ExpandedCandidatesPanelView(
                         feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
                         listener?.onSelectCandidate(item.index)
                     }
-                    setOnLongClickListener {
+                    setOnLongClickListener { v ->
                         feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                        listener?.onSelectCandidateFirstChar(item.index)
+                        listener?.onCandidateLongClick(v, item)
                         true
                     }
                 }

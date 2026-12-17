@@ -56,6 +56,21 @@ object NativeEngine {
     private external fun nativeInputChar(ch: Int, shiftOnly: Boolean): String
 
     @JvmStatic
+    private external fun nativeInputTouchChar(ch: Int, shiftOnly: Boolean, x: Float, y: Float): String
+
+    @JvmStatic
+    private external fun nativeSetKeyGeometry(geometryJson: String): String
+
+    @JvmStatic
+    private external fun nativePinCandidate(index: Int): String
+
+    @JvmStatic
+    private external fun nativeRemoveCandidate(index: Int): String
+
+    @JvmStatic
+    private external fun nativeBalancePairedPunctuation(opening: Int)
+
+    @JvmStatic
     private external fun nativeInputPunctuation(ch: Int): String
 
     @JvmStatic
@@ -100,6 +115,21 @@ object NativeEngine {
 
     fun inputChar(ch: Char, shiftOnly: Boolean = false): EngineResponse =
         parse(nativeInputChar(ch.code, shiftOnly))
+
+    fun inputTouchChar(ch: Char, shiftOnly: Boolean = false, x: Float = -1f, y: Float = -1f): EngineResponse =
+        parse(nativeInputTouchChar(ch.code, shiftOnly, x, y))
+
+    fun setKeyGeometry(geometryJson: String): EngineResponse =
+        parse(nativeSetKeyGeometry(geometryJson))
+
+    fun pinCandidate(index: Int): EngineResponse =
+        parse(nativePinCandidate(index))
+
+    fun removeCandidate(index: Int): EngineResponse =
+        parse(nativeRemoveCandidate(index))
+
+    fun balancePairedPunctuation(opening: Char) =
+        nativeBalancePairedPunctuation(opening.code)
 
     fun inputPunctuation(ch: Char): EngineResponse = parse(nativeInputPunctuation(ch.code))
 

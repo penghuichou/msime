@@ -129,7 +129,7 @@ object KeyboardModel {
         val r3Hints = if (isEnglish) {
             listOf("`", "\"", "'", ":", ";", "!", "?")
         } else {
-            listOf("、", "“", "’", "：", "；", "！", "？")
+            listOf("、", "“", "‘", "：", "；", "！", "？")
         }
         val shiftIcon = when (shiftState) {
             ShiftState.OFF -> R.drawable.ic_key_shift

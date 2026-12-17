@@ -4,6 +4,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -30,6 +32,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.AssetExtractor
+import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.engine.EngineCommands
 import io.github.penghuichou.msime.lite.engine.EngineResponse
 import io.github.penghuichou.msime.lite.engine.EngineState
@@ -38,6 +41,7 @@ import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.settings.SettingsActivity
 import io.github.penghuichou.msime.lite.theme.MonetPalette
+import io.github.penghuichou.msime.lite.ui.CandidateActionPopup
 import io.github.penghuichou.msime.lite.ui.CandidateBarView
 import io.github.penghuichou.msime.lite.ui.ClipboardPanelView
 import io.github.penghuichou.msime.lite.ui.EmojiPanelView
@@ -60,9 +64,9 @@ import java.util.concurrent.Executors
 /**
  * MSIME Lite InputMethodService:
  * - Gboard-faithful customizable 5-slot top toolbar with in-window drag-and-drop editing
- * - Fixed-height body frame locking all overlay panels (Emoji, Clipboard, TextEdit, Feature Drawer,
- *   Spacebar Scheme/IME Switcher, 3-column Expanded Candidates) to exact keyboard height
- * - Pure-Rust msime-engine (Quanpin + Xiaohe/Ziranma Shuangpin + Helpcodes + Emoji + Mixed English)
+ * - Custom themes (Monet / Dark-Light override / Solid presets / Custom photo background)
+ * - One-handed left/right layout, spatial touch-coordinate autocorrect, paired punctuation auto-close,
+ *   auto CJK-ASCII spacing (盘古之白), double-space period, candidate Pin/Delete popup, and frequency tuning
  */
 class MsimeLiteService : InputMethodService() {
 
@@ -80,14 +84,42 @@ class MsimeLiteService : InputMethodService() {
 
     companion object {
         private const val DOUBLE_TAP_SHIFT_MS = 400L
+        private const val DOUBLE_SPACE_PERIOD_MS = 450L
+
+        private val PAIRED_ZH = mapOf(
+            "“" to "”",
+            "‘" to "’",
+            "（" to "）",
+            "《" to "》",
+            "【" to "】",
+            "「" to "」",
+            "(" to ")",
+            "[" to "]",
+            "{" to "}",
+        )
+        private val PAIRED_EN = mapOf(
+            "\"" to "\"",
+            "'" to "'",
+            "(" to ")",
+            "[" to "]",
+            "{" to "}",
+            "<" to ">",
+        )
+        private val ALL_PAIRS: Set<Pair<String, String>> =
+            (PAIRED_ZH.entries + PAIRED_EN.entries).map { it.key to it.value }.toSet()
     }
 
     private lateinit var prefs: LitePrefs
     private lateinit var feedback: FeedbackManager
     private lateinit var palette: MonetPalette
+    private lateinit var candidateActionPopup: CandidateActionPopup
     private var clipboardManager: ClipboardManager? = null
 
     private var imeContainer: FrameLayout? = null
+    private var bgImageView: ImageView? = null
+    private var bgScrimView: View? = null
+    private var leftOneHandedStrip: LinearLayout? = null
+    private var rightOneHandedStrip: LinearLayout? = null
     private var rootLayout: LinearLayout? = null
     private var candidateBar: CandidateBarView? = null
     private var bodyFrame: FrameLayout? = null
@@ -100,7 +132,9 @@ class MsimeLiteService : InputMethodService() {
     private var expandedCandidatesPanel: ExpandedCandidatesPanelView? = null
     private var resizeOverlay: ResizeOverlayView? = null
 
-    // In-window drag-and-drop state for toolbar customization
+    private var cachedBgBitmap: Bitmap? = null
+    private var cachedBgStamp: Long = -1L
+
     private var pinnedTools: MutableList<ToolbarTool> = ToolbarTool.DEFAULT_PINNED.toMutableList()
     private var dragGhostView: View? = null
     private var draggingTool: ToolbarTool? = null
@@ -113,16 +147,19 @@ class MsimeLiteService : InputMethodService() {
     @Volatile
     private var engineReady = false
     private var appliedConfigVersion = -1L
+    private var latestGeometryJson: String? = null
 
     private var currentLayer = KeyboardLayer.ALPHA_ZH
     private var lastAlphaLayer = KeyboardLayer.ALPHA_ZH
     private var shiftState = ShiftState.OFF
     private var lastShiftTapTimeMs = 0L
+    private var lastIdleSpaceTimeMs = 0L
     private var hadComposingInEditor = false
     private var activeOverlay = ActiveOverlay.NONE
     private var currentState = EngineState()
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
     private var passwordField = false
+    private var asciiPreferred = false
     private var lastNavInsetBottom = 0
     private var lastNavInsetLeft = 0
     private var lastNavInsetRight = 0
@@ -136,6 +173,7 @@ class MsimeLiteService : InputMethodService() {
         prefs = LitePrefs(this)
         feedback = FeedbackManager(this, prefs)
         palette = MonetPalette.resolve(this)
+        candidateActionPopup = CandidateActionPopup(this)
         pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
@@ -144,8 +182,11 @@ class MsimeLiteService : InputMethodService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        candidateActionPopup.dismiss()
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         feedback.release()
+        cachedBgBitmap?.recycle()
+        cachedBgBitmap = null
         engineExecutor.execute {
             runCatching { NativeEngine.shutdown() }
         }
@@ -174,9 +215,28 @@ class MsimeLiteService : InputMethodService() {
             setBackgroundColor(palette.keyboardBg)
         }
 
+        val bgImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
+        val bgScrim = View(this).apply {
+            visibility = View.GONE
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.keyboardBg)
+        }
+
+        val leftStrip = buildOneHandedStrip(isLeftSide = true)
+        val rightStrip = buildOneHandedStrip(isLeftSide = false)
+
+        val oneHandedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            addView(leftStrip, LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(root, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(rightStrip, LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.MATCH_PARENT))
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(outerContainer) { _, insets ->
@@ -203,9 +263,9 @@ class MsimeLiteService : InputMethodService() {
                     selectCandidate(index)
                 }
 
-                override fun onCandidateLongClick(index: Int) {
+                override fun onCandidateLongClick(anchor: View, item: CandidateItem) {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    selectCandidateFirstChar(index)
+                    showCandidateActions(anchor, item)
                 }
 
                 override fun onToggleExpandCandidates() {
@@ -265,14 +325,26 @@ class MsimeLiteService : InputMethodService() {
         val kb = GboardKeyboardView(this, prefs, feedback).apply {
             applyPalette(palette)
             listener = object : GboardKeyboardView.Listener {
-                override fun onKeyTap(key: KeySpec) = handleKeyTap(key)
+                override fun onKeyTap(key: KeySpec, touchX: Float, touchY: Float) =
+                    handleKeyTap(key, touchX, touchY)
+
                 override fun onKeyLongPress(key: KeySpec) = handleKeyLongPress(key)
                 override fun onSpaceCursorMove(deltaSteps: Int) = handleSpaceCursorMove(deltaSteps)
                 override fun onSpaceLongPress() {
                     commitPendingBeforeAction()
                     setOverlay(ActiveOverlay.SCHEME_SWITCHER)
                 }
+
                 override fun onBackspaceSwipeLeft() = handleBackspaceSwipeLeft()
+
+                override fun onKeyGeometryChanged(geometryJson: String) {
+                    latestGeometryJson = geometryJson
+                    if (engineReady) {
+                        engineExecutor.execute {
+                            runCatching { NativeEngine.setKeyGeometry(geometryJson) }
+                        }
+                    }
+                }
             }
         }
 
@@ -398,8 +470,8 @@ class MsimeLiteService : InputMethodService() {
                     selectCandidate(index)
                 }
 
-                override fun onSelectCandidateFirstChar(index: Int) {
-                    selectCandidateFirstChar(index)
+                override fun onCandidateLongClick(anchor: View, item: CandidateItem) {
+                    showCandidateActions(anchor, item)
                 }
 
                 override fun onBackspace() {
@@ -459,10 +531,16 @@ class MsimeLiteService : InputMethodService() {
         root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, fixedBodyHeight))
 
-        outerContainer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        outerContainer.addView(bgImg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        outerContainer.addView(bgScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        outerContainer.addView(oneHandedRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         outerContainer.addView(resize, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         imeContainer = outerContainer
+        bgImageView = bgImg
+        bgScrimView = bgScrim
+        leftOneHandedStrip = leftStrip
+        rightOneHandedStrip = rightStrip
         rootLayout = root
         candidateBar = topBar
         bodyFrame = frame
@@ -475,10 +553,136 @@ class MsimeLiteService : InputMethodService() {
         expandedCandidatesPanel = expandedCandidates
         resizeOverlay = resize
 
+        applyCustomBackground()
+        applyOneHandedLayout()
         applyRootBottomPadding()
         refreshKeyboardRows()
         ViewCompat.requestApplyInsets(outerContainer)
         return outerContainer
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun buildOneHandedStrip(isLeftSide: Boolean): LinearLayout {
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(24), dp(6), dp(12))
+            visibility = View.GONE
+        }
+        val expandBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_one_handed_expand)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setOnClickListener {
+                feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                prefs.oneHandedMode = LitePrefs.ONE_HANDED_OFF
+                applyOneHandedLayout()
+            }
+        }
+        val swapBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_one_handed_swap)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setOnClickListener {
+                feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                prefs.oneHandedMode = if (isLeftSide) LitePrefs.ONE_HANDED_LEFT else LitePrefs.ONE_HANDED_RIGHT
+                applyOneHandedLayout()
+            }
+        }
+        strip.addView(expandBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(18) })
+        strip.addView(swapBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        return strip
+    }
+
+    private fun styleOneHandedStrip(strip: LinearLayout?) {
+        if (strip == null) return
+        for (i in 0 until strip.childCount) {
+            val child = strip.getChildAt(i) as? ImageView ?: continue
+            child.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.keyFnBg)
+            }
+            child.setColorFilter(palette.keyText)
+        }
+    }
+
+    private fun applyOneHandedLayout() {
+        val mode = prefs.oneHandedMode
+        leftOneHandedStrip?.visibility = if (mode == LitePrefs.ONE_HANDED_RIGHT) View.VISIBLE else View.GONE
+        rightOneHandedStrip?.visibility = if (mode == LitePrefs.ONE_HANDED_LEFT) View.VISIBLE else View.GONE
+        styleOneHandedStrip(leftOneHandedStrip)
+        styleOneHandedStrip(rightOneHandedStrip)
+        quickMenuPanel?.refresh(pinnedTools, activeOverlay == ActiveOverlay.QUICK_MENU_EDIT, currentLayer == KeyboardLayer.ALPHA_EN)
+    }
+
+    private fun applyCustomBackground() {
+        val img = bgImageView ?: return
+        val scrim = bgScrimView ?: return
+        if (palette.hasCustomBgImage) {
+            val file = LitePrefs.customBackgroundFile(this)
+            if (file.isFile) {
+                val stamp = file.lastModified()
+                if (cachedBgBitmap == null || cachedBgStamp != stamp) {
+                    cachedBgBitmap?.recycle()
+                    cachedBgBitmap = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                    cachedBgStamp = stamp
+                }
+                if (cachedBgBitmap != null) {
+                    img.setImageBitmap(cachedBgBitmap)
+                    img.visibility = View.VISIBLE
+                    scrim.setBackgroundColor(palette.customBgScrimColor)
+                    scrim.visibility = View.VISIBLE
+                    imeContainer?.setBackgroundColor(Color.BLACK)
+                    rootLayout?.setBackgroundColor(Color.TRANSPARENT)
+                    return
+                }
+            }
+        }
+        img.visibility = View.GONE
+        scrim.visibility = View.GONE
+        imeContainer?.setBackgroundColor(palette.keyboardBg)
+        rootLayout?.setBackgroundColor(palette.keyboardBg)
+    }
+
+    private fun showCandidateActions(anchor: View, item: CandidateItem) {
+        candidateActionPopup.show(
+            anchor = anchor,
+            item = item,
+            palette = palette,
+            listener = object : CandidateActionPopup.Listener {
+                override fun onPin(item: CandidateItem) {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    if (!engineReady) return
+                    engineExecutor.execute {
+                        val resp = runCatching { NativeEngine.pinCandidate(item.index) }.getOrNull() ?: return@execute
+                        mainHandler.post {
+                            applyEngineResponse(resp)
+                            val msg = if (resp.handled) "已置顶「${item.word}」" else "该候选不支持置顶"
+                            Toast.makeText(this@MsimeLiteService, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                override fun onRemove(item: CandidateItem) {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    if (!engineReady) return
+                    engineExecutor.execute {
+                        val resp = runCatching { NativeEngine.removeCandidate(item.index) }.getOrNull() ?: return@execute
+                        mainHandler.post {
+                            applyEngineResponse(resp)
+                            val msg = if (resp.handled) "已删除「${item.word}」" else "单字或系统项不支持删除"
+                            Toast.makeText(this@MsimeLiteService, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                override fun onFirstChar(item: CandidateItem) {
+                    feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+                    selectCandidateFirstChar(item.index)
+                }
+            }
+        )
     }
 
     private fun executeToolbarTool(tool: ToolbarTool) {
@@ -523,6 +727,16 @@ class MsimeLiteService : InputMethodService() {
 
             ToolbarTool.RESIZE -> {
                 setOverlay(ActiveOverlay.RESIZE)
+            }
+
+            ToolbarTool.ONE_HANDED -> {
+                prefs.oneHandedMode = when (prefs.oneHandedMode) {
+                    LitePrefs.ONE_HANDED_OFF -> LitePrefs.ONE_HANDED_RIGHT
+                    LitePrefs.ONE_HANDED_RIGHT -> LitePrefs.ONE_HANDED_LEFT
+                    else -> LitePrefs.ONE_HANDED_OFF
+                }
+                applyOneHandedLayout()
+                setOverlay(ActiveOverlay.NONE)
             }
 
             ToolbarTool.LANG_TOGGLE -> {
@@ -610,7 +824,107 @@ class MsimeLiteService : InputMethodService() {
             }
         }
         shiftState = ShiftState.OFF
+        maybeAutoCapitalizeEnglish()
         refreshKeyboardRows()
+    }
+
+    // ---- Smart Commit: Auto CJK-ASCII Spacing (盘古之白) & Paired Punctuation Auto-Close ----
+
+    private fun isHanChar(c: Char): Boolean {
+        val code = c.code
+        return (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) || (code in 0xF900..0xFAFF)
+    }
+
+    private fun isAsciiAlnum(c: Char): Boolean =
+        (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9')
+
+    private fun needsCjkAsciiSpace(prev: Char, next: Char): Boolean {
+        return (isHanChar(prev) && isAsciiAlnum(next)) || (isAsciiAlnum(prev) && isHanChar(next))
+    }
+
+    private fun findAutoClosePair(text: String, prevChar: Char?): Pair<String, String>? {
+        if (text.length != 1) return null
+        val isEn = currentLayer == KeyboardLayer.ALPHA_EN
+        if (isEn) {
+            if (!prefs.pairedPunctEn) return null
+            // Avoid auto-closing apostrophe inside contractions like don't / I'm
+            if (text == "'" && prevChar != null && prevChar.isLetter()) return null
+            val close = PAIRED_EN[text] ?: return null
+            return text to close
+        } else {
+            if (prefs.pairedPunctZh) {
+                PAIRED_ZH[text]?.let { return text to it }
+            }
+            if (prefs.pairedPunctEn) {
+                if (text == "'" && prevChar != null && prevChar.isLetter()) return null
+                PAIRED_EN[text]?.let { return text to it }
+            }
+            return null
+        }
+    }
+
+    private fun commitTextSmart(
+        rawText: String,
+        allowAutoSpace: Boolean = true,
+        allowPairedAutoClose: Boolean = false,
+        allowEnPunctSpace: Boolean = false,
+    ) {
+        val ic = currentInputConnection ?: return
+        if (rawText.isEmpty()) return
+
+        ic.beginBatchEdit()
+        try {
+            if (hadComposingInEditor) {
+                ic.setComposingText("", 1)
+                hadComposingInEditor = false
+            }
+            val prevChar = ic.getTextBeforeCursor(1, 0)?.lastOrNull()
+
+            if (allowPairedAutoClose) {
+                val pair = findAutoClosePair(rawText, prevChar)
+                if (pair != null) {
+                    ic.commitText(pair.first, 1)
+                    ic.commitText(pair.second, 0)
+                    if (engineReady && (pair.first == "“" || pair.first == "‘")) {
+                        val openingAscii = if (pair.first == "“") '"' else '\''
+                        engineExecutor.execute {
+                            runCatching { NativeEngine.balancePairedPunctuation(openingAscii) }
+                        }
+                    }
+                    return
+                }
+            }
+
+            var out = rawText
+            if (allowAutoSpace && prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
+                if (needsCjkAsciiSpace(prevChar, rawText.first())) {
+                    out = " $rawText"
+                }
+            }
+            if (allowEnPunctSpace && currentLayer == KeyboardLayer.ALPHA_EN && prefs.enSpaceAfterPunct && !passwordField && !asciiPreferred) {
+                if (rawText.length == 1 && rawText[0] in charArrayOf(',', '.', '!', '?', ';', ':')) {
+                    out = "$out "
+                }
+            }
+            ic.commitText(out, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun maybeAutoCapitalizeEnglish() {
+        if (currentLayer != KeyboardLayer.ALPHA_EN || !prefs.englishAutoCapitalize || passwordField || asciiPreferred) {
+            return
+        }
+        if (shiftState != ShiftState.OFF) return
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(4, 0)?.toString().orEmpty()
+        val atStart = before.isEmpty() || before.endsWith('\n')
+        val afterSentenceEnd = before.endsWith(' ') && before.trimEnd().lastOrNull() in charArrayOf('.', '!', '?')
+        if (atStart || afterSentenceEnd) {
+            shiftState = ShiftState.SHIFT_ONCE
+            refreshKeyboardRows()
+        }
     }
 
     // ---- In-window Drag & Drop for Toolbar Customization ----
@@ -710,7 +1024,6 @@ class MsimeLiteService : InputMethodService() {
                     persistAndRefreshToolbar()
                 }
             } else {
-                // Dragged from drawer onto toolbar slot -> replace that slot
                 pinnedTools[hitSlot] = tool
                 persistAndRefreshToolbar()
             }
@@ -790,6 +1103,7 @@ class MsimeLiteService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applyLatestPalette()
+        applyOneHandedLayout()
         applyRootBottomPadding()
         syncFixedBodyHeight()
         candidateBar?.setCandidateFontSizeSp(prefs.candidateFontSizeSp)
@@ -804,7 +1118,7 @@ class MsimeLiteService : InputMethodService() {
                 variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
             )
-        val asciiPreferred = passwordField || (
+        asciiPreferred = passwordField || (
             cls == InputType.TYPE_CLASS_TEXT && (
                 variation == InputType.TYPE_TEXT_VARIATION_URI ||
                     variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
@@ -816,6 +1130,7 @@ class MsimeLiteService : InputMethodService() {
         currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shiftState = ShiftState.OFF
+        lastIdleSpaceTimeMs = 0L
         hadComposingInEditor = false
         setOverlay(ActiveOverlay.NONE)
 
@@ -826,6 +1141,7 @@ class MsimeLiteService : InputMethodService() {
                 NativeEngine.setDedicatedEnglish(currentLayer == KeyboardLayer.ALPHA_EN)
             }
         }
+        maybeAutoCapitalizeEnglish()
         refreshKeyboardRows()
         imeContainer?.let { ViewCompat.requestApplyInsets(it) }
     }
@@ -833,12 +1149,14 @@ class MsimeLiteService : InputMethodService() {
     override fun onWindowHidden() {
         super.onWindowHidden()
         removeDragGhost()
+        candidateActionPopup.dismiss()
         candidateBar?.dismissPreeditPopup()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         removeDragGhost()
+        candidateActionPopup.dismiss()
         setOverlay(ActiveOverlay.NONE)
         candidateBar?.dismissPreeditPopup()
         if (engineReady) {
@@ -849,6 +1167,7 @@ class MsimeLiteService : InputMethodService() {
         currentState = EngineState()
         hadComposingInEditor = false
         shiftState = ShiftState.OFF
+        lastIdleSpaceTimeMs = 0L
         candidateBar?.updateCandidates("", emptyList())
     }
 
@@ -860,8 +1179,9 @@ class MsimeLiteService : InputMethodService() {
     private fun applyLatestPalette() {
         palette = MonetPalette.resolve(this)
         configureEdgeToEdgeWindow()
-        imeContainer?.setBackgroundColor(palette.keyboardBg)
-        rootLayout?.setBackgroundColor(palette.keyboardBg)
+        applyCustomBackground()
+        styleOneHandedStrip(leftOneHandedStrip)
+        styleOneHandedStrip(rightOneHandedStrip)
         candidateBar?.applyPalette(palette)
         keyboardView?.applyPalette(palette)
         emojiPanel?.applyPalette(palette)
@@ -887,6 +1207,7 @@ class MsimeLiteService : InputMethodService() {
                     contentId = dirs.contentId,
                     configJson = prefs.toEngineConfigJson(),
                 )
+                latestGeometryJson?.let { runCatching { NativeEngine.setKeyGeometry(it) } }
                 cfgVer to resp
             }
             mainHandler.post {
@@ -927,8 +1248,12 @@ class MsimeLiteService : InputMethodService() {
     private fun applyEngineResponse(resp: EngineResponse) {
         val ic = currentInputConnection
         if (!resp.commit.isNullOrEmpty() && ic != null) {
-            ic.commitText(resp.commit, 1)
-            hadComposingInEditor = false
+            commitTextSmart(
+                rawText = resp.commit,
+                allowAutoSpace = true,
+                allowPairedAutoClose = false,
+                allowEnPunctSpace = false,
+            )
         }
         val filteredCandidates = GlyphFilter.filterRenderable(resp.state.candidates)
         currentState = resp.state.copy(candidates = filteredCandidates)
@@ -961,14 +1286,15 @@ class MsimeLiteService : InputMethodService() {
         if (engineReady) {
             runEngine { NativeEngine.setDedicatedEnglish(nextEn) }
         }
+        maybeAutoCapitalizeEnglish()
         refreshKeyboardRows()
     }
 
     private fun handleBackspaceAction() {
+        lastIdleSpaceTimeMs = 0L
         if (engineReady && currentState.composing) {
             runEngine { NativeEngine.command(EngineCommands.BACKSPACE) }
         } else if (currentState.candidates.isNotEmpty()) {
-            // Prediction candidates showing after commit: first Backspace clears prediction bar instead of deleting text!
             currentState = currentState.copy(candidates = emptyList())
             candidateBar?.updateCandidates("", emptyList())
             if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
@@ -978,11 +1304,24 @@ class MsimeLiteService : InputMethodService() {
                 runEngine { NativeEngine.resetContext() }
             }
         } else {
+            // Smart paired punctuation delete: if cursor is between an empty pair like (|), delete both!
+            val ic = currentInputConnection
+            if (ic != null && (prefs.pairedPunctZh || prefs.pairedPunctEn)) {
+                val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+                val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
+                if (before.length == 1 && after.length == 1 && (before to after) in ALL_PAIRS) {
+                    ic.deleteSurroundingText(1, 1)
+                    return
+                }
+            }
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         }
     }
 
-    private fun handleKeyTap(key: KeySpec) {
+    private fun handleKeyTap(key: KeySpec, touchX: Float, touchY: Float) {
+        if (key.action != KeyActionType.SPACE) {
+            lastIdleSpaceTimeMs = 0L
+        }
         when (key.action) {
             KeyActionType.CHAR -> {
                 val ch = key.primaryChar
@@ -993,12 +1332,13 @@ class MsimeLiteService : InputMethodService() {
                         refreshKeyboardRows()
                     }
                     commitPendingAndThen {
-                        currentInputConnection?.commitText(upper, 1)
+                        commitTextSmart(upper, allowAutoSpace = true)
                     }
                 } else if (passwordField || !engineReady) {
                     currentInputConnection?.commitText(ch.toString(), 1)
                 } else {
-                    runEngine { NativeEngine.inputChar(ch.lowercaseChar(), false) }
+                    val lower = ch.lowercaseChar()
+                    runEngine { NativeEngine.inputTouchChar(lower, false, touchX, touchY) }
                 }
             }
 
@@ -1051,40 +1391,75 @@ class MsimeLiteService : InputMethodService() {
 
             KeyActionType.PERIOD -> {
                 if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
-                    currentInputConnection?.commitText(".", 1)
+                    commitTextSmart(".", allowAutoSpace = false, allowEnPunctSpace = true)
+                    maybeAutoCapitalizeEnglish()
                 } else {
                     runEngine { NativeEngine.inputPunctuation('.') }
                 }
             }
 
-            KeyActionType.SPACE -> {
-                if (engineReady && currentState.composing) {
-                    runEngine { NativeEngine.command(EngineCommands.COMMIT_CANDIDATE) }
-                } else {
-                    currentInputConnection?.commitText(" ", 1)
-                }
-            }
+            KeyActionType.SPACE -> handleSpaceTap()
 
             KeyActionType.ENTER -> {
                 if (engineReady && currentState.composing) {
                     runEngine { NativeEngine.command(EngineCommands.COMMIT_RAW) }
                 } else {
                     performEnterAction()
+                    maybeAutoCapitalizeEnglish()
                 }
             }
 
             KeyActionType.LITERAL -> {
                 val text = key.longPressText.ifEmpty { key.label }
                 commitPendingAndThen {
-                    currentInputConnection?.commitText(text, 1)
+                    commitTextSmart(
+                        rawText = text,
+                        allowAutoSpace = true,
+                        allowPairedAutoClose = true,
+                        allowEnPunctSpace = true,
+                    )
+                    if (prefs.autoSwitchAfterApostrophe &&
+                        (currentLayer == KeyboardLayer.SYMBOLS_1 || currentLayer == KeyboardLayer.SYMBOLS_2) &&
+                        (text == "'" || text == "’")
+                    ) {
+                        currentLayer = lastAlphaLayer
+                        refreshKeyboardRows()
+                    }
+                    if (text == "!" || text == "?") {
+                        maybeAutoCapitalizeEnglish()
+                    }
                 }
             }
         }
     }
 
+    private fun handleSpaceTap() {
+        if (engineReady && currentState.composing) {
+            lastIdleSpaceTimeMs = 0L
+            runEngine { NativeEngine.command(EngineCommands.COMMIT_CANDIDATE) }
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val now = SystemClock.uptimeMillis()
+        if (prefs.doubleSpacePeriod && !passwordField && !asciiPreferred && (now - lastIdleSpaceTimeMs <= DOUBLE_SPACE_PERIOD_MS)) {
+            val before2 = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            if (before2.length == 2 && before2[1] == ' ' && !before2[0].isWhitespace() && before2[0] !in ".。!！?？,，") {
+                ic.deleteSurroundingText(1, 0)
+                val replacement = if (currentLayer == KeyboardLayer.ALPHA_EN) ". " else "。"
+                ic.commitText(replacement, 1)
+                lastIdleSpaceTimeMs = 0L
+                maybeAutoCapitalizeEnglish()
+                return
+            }
+        }
+        ic.commitText(" ", 1)
+        lastIdleSpaceTimeMs = now
+        maybeAutoCapitalizeEnglish()
+    }
+
     private fun handleCommaTap() {
         if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
-            currentInputConnection?.commitText(",", 1)
+            commitTextSmart(",", allowAutoSpace = false, allowEnPunctSpace = true)
             return
         }
         val shouldNarrow = currentState.composing &&
@@ -1108,12 +1483,21 @@ class MsimeLiteService : InputMethodService() {
         val text = key.longPressText
         if (text.isNotEmpty()) {
             commitPendingAndThen {
-                currentInputConnection?.commitText(text, 1)
+                commitTextSmart(
+                    rawText = text,
+                    allowAutoSpace = true,
+                    allowPairedAutoClose = true,
+                    allowEnPunctSpace = true,
+                )
+                if (text == "!" || text == "?") {
+                    maybeAutoCapitalizeEnglish()
+                }
             }
         }
     }
 
     private fun handleSpaceCursorMove(deltaSteps: Int) {
+        lastIdleSpaceTimeMs = 0L
         if (currentState.composing) {
             val cmd = if (deltaSteps < 0) EngineCommands.MOVE_LEFT else EngineCommands.MOVE_RIGHT
             repeat(kotlin.math.abs(deltaSteps)) {
@@ -1128,6 +1512,7 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun handleBackspaceSwipeLeft() {
+        lastIdleSpaceTimeMs = 0L
         if (engineReady && currentState.composing) {
             runEngine { NativeEngine.command(EngineCommands.CANCEL) }
             return
@@ -1198,6 +1583,7 @@ class MsimeLiteService : InputMethodService() {
 
     private fun setOverlay(target: ActiveOverlay) {
         removeDragGhost()
+        candidateActionPopup.dismiss()
         activeOverlay = if (target == ActiveOverlay.EXPANDED_CANDIDATES && currentState.candidates.isEmpty()) {
             ActiveOverlay.NONE
         } else {

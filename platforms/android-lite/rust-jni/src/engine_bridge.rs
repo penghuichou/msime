@@ -3,12 +3,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use msime_engine::touch::KeyGeometry;
 use msime_engine::{
-    prepare_runtime_paths_for, CandidateEdge, CandidateSource, Command, DictionaryAccess,
-    EnglishInputOptions, FuzzyPinyinOptions, KeyResult, MixedExpressiveOptions, RuntimePaths,
-    SchemeSet, SchemeType, SentenceAssociationOptions, Session, SessionOptions,
+    prepare_runtime_paths_for, request_autocorrect_mask_with_missing_extra, CandidateEdge,
+    CandidateSource, Command, DictionaryAccess, EnglishInputOptions, FrequencyAdjustmentMode,
+    FrequencyAdjustmentOptions, FuzzyPinyinOptions, KeyResult, MixedExpressiveOptions,
+    RuntimePaths, SchemeSet, SchemeType, SentenceAssociationOptions, Session, SessionOptions,
     ShuangpinHelpcodeModes, ShuangpinProfileKind,
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,28 @@ pub struct LiteConfig {
     /// Minimum number of letters typed before mixed English candidates appear (2..=6)
     #[serde(default = "default_english_min_len")]
     pub english_min_len: usize,
+    /// Word frequency adjustment mode: "linear" | "halve" | "promote" | "pin" | "disabled"
+    #[serde(default = "default_frequency_mode")]
+    pub frequency_mode: String,
+    /// Number of commits before frequency adjustment triggers (1..=10)
+    #[serde(default = "default_frequency_trigger")]
+    pub frequency_trigger_count: i32,
+    /// Slots moved forward per trigger in "linear" mode (1..=10)
+    #[serde(default = "default_frequency_step")]
+    pub frequency_linear_step: i32,
+    /// Post-commit next-word predictions
+    #[serde(default = "default_true")]
+    pub next_word_prediction: bool,
+    /// Spatial touch-coordinate key correction on 26-key layout
+    #[serde(default = "default_true")]
+    pub touch_correction: bool,
+    /// Fine-grained autocorrect flags (used when `autocorrect` is true)
+    #[serde(default = "default_true")]
+    pub autocorrect_transposition: bool,
+    #[serde(default = "default_true")]
+    pub autocorrect_neighbor: bool,
+    #[serde(default = "default_true")]
+    pub autocorrect_missing_extra: bool,
 }
 
 fn default_scheme() -> String {
@@ -79,6 +103,15 @@ fn default_true() -> bool {
 }
 fn default_english_min_len() -> usize {
     3
+}
+fn default_frequency_mode() -> String {
+    "linear".to_owned()
+}
+fn default_frequency_trigger() -> i32 {
+    2
+}
+fn default_frequency_step() -> i32 {
+    1
 }
 
 impl Default for LiteConfig {
@@ -99,6 +132,14 @@ impl Default for LiteConfig {
             mixed_emoji: true,
             mixed_english: true,
             english_min_len: default_english_min_len(),
+            frequency_mode: default_frequency_mode(),
+            frequency_trigger_count: default_frequency_trigger(),
+            frequency_linear_step: default_frequency_step(),
+            next_word_prediction: true,
+            touch_correction: true,
+            autocorrect_transposition: true,
+            autocorrect_neighbor: true,
+            autocorrect_missing_extra: true,
         }
     }
 }
@@ -165,6 +206,7 @@ struct ActiveEngine {
     cache_dir: PathBuf,
     content_id: String,
     config: LiteConfig,
+    geometry: Option<Arc<KeyGeometry>>,
 }
 
 pub struct EngineManager {
@@ -229,8 +271,19 @@ impl EngineManager {
         opts.fuzzy_pinyin = FuzzyPinyinOptions {
             rules: cfg.fuzzy_rules,
         };
+        opts.frequency = FrequencyAdjustmentOptions {
+            mode: FrequencyAdjustmentMode::from_name(&cfg.frequency_mode)
+                .unwrap_or(FrequencyAdjustmentMode::Linear),
+            trigger_count: cfg.frequency_trigger_count.clamp(1, 10),
+            linear_step: cfg.frequency_linear_step.clamp(1, 10),
+        };
         opts.autocorrect_types = if cfg.autocorrect {
-            msime_engine::request_autocorrect_mask(true, true)
+            request_autocorrect_mask_with_missing_extra(
+                cfg.autocorrect_transposition,
+                cfg.autocorrect_neighbor,
+                cfg.autocorrect_missing_extra,
+                cfg.autocorrect_missing_extra,
+            )
         } else {
             0
         };
@@ -253,7 +306,7 @@ impl EngineManager {
             neural_keyboard: false,
             ..SentenceAssociationOptions::default()
         };
-        opts.next_word_prediction = true;
+        opts.next_word_prediction = cfg.next_word_prediction;
         opts.first_page_rows = 8;
         opts
     }
@@ -400,6 +453,7 @@ impl EngineManager {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
+        let prev_geom = guard.as_ref().and_then(|a| a.geometry.clone());
         // Release any previous session before preparing paths.
         *guard = None;
 
@@ -425,10 +479,13 @@ impl EngineManager {
         };
 
         let opts = Self::build_session_options(paths.clone(), &user_path, &cfg);
-        let session = match Session::new(opts) {
+        let mut session = match Session::new(opts) {
             Ok(s) => s,
             Err(e) => return EngineResponse::err(format!("session creation failed: {e}")),
         };
+        if cfg.touch_correction {
+            session.set_key_geometry(prev_geom.clone());
+        }
 
         let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
@@ -440,6 +497,7 @@ impl EngineManager {
             cache_dir: cache_path,
             content_id: content_id.to_owned(),
             config: cfg,
+            geometry: prev_geom,
         });
 
         EngineResponse::ok(true, None, state)
@@ -456,13 +514,14 @@ impl EngineManager {
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
 
-        let (res_path, user_path, cache_path, content_id, prev_english) = match guard.as_ref() {
+        let (res_path, user_path, cache_path, content_id, prev_english, prev_geom) = match guard.as_ref() {
             Some(a) => (
                 a.resources_dir.clone(),
                 a.user_data_dir.clone(),
                 a.cache_dir.clone(),
                 a.content_id.clone(),
                 a.session.display_snapshot().dedicated_english,
+                a.geometry.clone(),
             ),
             None => return EngineResponse::err("engine not initialized"),
         };
@@ -496,6 +555,11 @@ impl EngineManager {
         if prev_english {
             session.set_dedicated_english(true);
         }
+        if cfg.touch_correction {
+            session.set_key_geometry(prev_geom.clone());
+        } else {
+            session.set_key_geometry(None);
+        }
 
         let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
@@ -507,12 +571,17 @@ impl EngineManager {
             cache_dir: cache_path,
             content_id,
             config: cfg,
+            geometry: prev_geom,
         });
 
         EngineResponse::ok(true, None, state)
     }
 
     pub fn input_char(&self, ch: u8, shift_only: bool) -> EngineResponse {
+        self.input_touch_char(ch, shift_only, -1.0, -1.0)
+    }
+
+    pub fn input_touch_char(&self, ch: u8, shift_only: bool, x: f32, y: f32) -> EngineResponse {
         let mut guard = match self.active.lock() {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
@@ -520,7 +589,76 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        if active.config.touch_correction && x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0
+        {
+            let touch = active
+                .geometry
+                .as_deref()
+                .and_then(|geom| geom.touch(ch, x, y));
+            active.session.set_key_touch(touch);
+        } else {
+            active.session.set_key_touch(None);
+        }
         let res = active.session.character(ch, shift_only);
+        Self::from_key_result(&active.session, res, &active.config)
+    }
+
+    pub fn set_key_geometry(&self, geometry_json: &str) -> EngineResponse {
+        let parsed = match KeyGeometry::from_json(geometry_json.as_bytes()) {
+            Ok(opt) => opt.map(Arc::new),
+            Err(e) => return EngineResponse::err(e),
+        };
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        active.geometry = parsed.clone();
+        if active.config.touch_correction {
+            active.session.set_key_geometry(parsed);
+        } else {
+            active.session.set_key_geometry(None);
+        }
+        EngineResponse::ok(
+            true,
+            None,
+            Self::snapshot_dto(&active.session, &active.config),
+        )
+    }
+
+    pub fn balance_paired_punctuation(&self, opening: u8) {
+        if let Ok(mut guard) = self.active.lock() {
+            if let Some(active) = guard.as_mut() {
+                active
+                    .session
+                    .balance_paired_punctuation_after_auto_close(opening);
+            }
+        }
+    }
+
+    pub fn pin_candidate(&self, index: usize) -> EngineResponse {
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        let res = active.session.pin(index);
+        Self::from_key_result(&active.session, res, &active.config)
+    }
+
+    pub fn remove_candidate(&self, index: usize) -> EngineResponse {
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        let res = active.session.remove(index);
         Self::from_key_result(&active.session, res, &active.config)
     }
 
@@ -690,13 +828,14 @@ impl EngineManager {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
-        let (res_path, user_path, cache_path, content_id, cfg) = match guard.as_ref() {
+        let (res_path, user_path, cache_path, content_id, cfg, prev_geom) = match guard.as_ref() {
             Some(a) => (
                 a.resources_dir.clone(),
                 a.user_data_dir.clone(),
                 a.cache_dir.clone(),
                 a.content_id.clone(),
                 a.config.clone(),
+                a.geometry.clone(),
             ),
             None => return EngineResponse::err("engine not initialized"),
         };
@@ -731,10 +870,13 @@ impl EngineManager {
             Err(e) => return EngineResponse::err(format!("dictionary access error: {e}")),
         };
         let opts = Self::build_session_options(paths.clone(), &user_path, &cfg);
-        let session = match Session::new(opts) {
+        let mut session = match Session::new(opts) {
             Ok(s) => s,
             Err(e) => return EngineResponse::err(format!("session creation failed: {e}")),
         };
+        if cfg.touch_correction {
+            session.set_key_geometry(prev_geom.clone());
+        }
         let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
             session,
@@ -745,6 +887,7 @@ impl EngineManager {
             cache_dir: cache_path,
             content_id,
             config: cfg,
+            geometry: prev_geom,
         });
         EngineResponse::ok(true, None, state)
     }

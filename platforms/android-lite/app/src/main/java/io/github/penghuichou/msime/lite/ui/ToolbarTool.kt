@@ -22,6 +22,7 @@ enum class ToolbarTool(
     REDO("redo", "重做", R.drawable.ic_toolbar_redo, false),
     EMOJI("emoji", "表情", R.drawable.ic_key_emoji, true),
     RESIZE("resize", "调整大小", R.drawable.ic_toolbar_resize, true),
+    ONE_HANDED("one_handed", "单手模式", R.drawable.ic_toolbar_one_handed, false),
     LANG_TOGGLE("lang", "中/英切换", R.drawable.ic_toolbar_lang, false),
     DIRECT_HELPCODE("direct_helpcode", "直接辅助", R.drawable.ic_settings_helpcode, false),
     COMMA_NARROW("comma_narrow", "逗号收缩", R.drawable.ic_settings_tune, false),
