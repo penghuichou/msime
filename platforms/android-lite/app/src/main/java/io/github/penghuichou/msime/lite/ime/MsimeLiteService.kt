@@ -920,7 +920,8 @@ class MsimeLiteService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(4, 0)?.toString().orEmpty()
         val atStart = before.isEmpty() || before.endsWith('\n')
-        val afterSentenceEnd = before.endsWith(' ') && before.trimEnd().lastOrNull() in charArrayOf('.', '!', '?')
+        val lastNonSpace = before.trimEnd().lastOrNull()
+        val afterSentenceEnd = before.endsWith(' ') && lastNonSpace != null && lastNonSpace in ".!?"
         if (atStart || afterSentenceEnd) {
             shiftState = ShiftState.SHIFT_ONCE
             refreshKeyboardRows()
