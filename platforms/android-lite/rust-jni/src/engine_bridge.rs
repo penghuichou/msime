@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use msime_engine::{
-    prepare_runtime_paths_for, CandidateEdge, Command, DictionaryAccess, FuzzyPinyinOptions,
-    KeyResult, RuntimePaths, SchemeSet, SchemeType, SentenceAssociationOptions, Session,
-    SessionOptions, ShuangpinHelpcodeModes, ShuangpinProfileKind,
+    prepare_runtime_paths_for, CandidateEdge, CandidateSource, Command, DictionaryAccess,
+    EnglishInputOptions, FuzzyPinyinOptions, KeyResult, MixedExpressiveOptions, RuntimePaths,
+    SchemeSet, SchemeType, SentenceAssociationOptions, Session, SessionOptions,
+    ShuangpinHelpcodeModes, ShuangpinProfileKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,15 @@ pub struct LiteConfig {
     /// Show raw double-pinyin keys in preedit (true = ni'hc, false = ni'hao)
     #[serde(default = "default_true")]
     pub shuangpin_preedit_raw: bool,
+    /// Show matching Emoji candidates alongside Chinese words (e.g. wwxn -> 微笑 + 😊)
+    #[serde(default = "default_true")]
+    pub mixed_emoji: bool,
+    /// Show matching English word candidates in Chinese schemes (kept at slot #2 after Chinese #1)
+    #[serde(default = "default_true")]
+    pub mixed_english: bool,
+    /// Minimum number of letters typed before mixed English candidates appear (2..=6)
+    #[serde(default = "default_english_min_len")]
+    pub english_min_len: usize,
 }
 
 fn default_scheme() -> String {
@@ -66,6 +76,9 @@ fn default_helpcode_schema() -> String {
 }
 fn default_true() -> bool {
     true
+}
+fn default_english_min_len() -> usize {
+    3
 }
 
 impl Default for LiteConfig {
@@ -83,6 +96,9 @@ impl Default for LiteConfig {
             autocorrect: true,
             learning: true,
             shuangpin_preedit_raw: true,
+            mixed_emoji: true,
+            mixed_english: true,
+            english_min_len: default_english_min_len(),
         }
     }
 }
@@ -218,6 +234,19 @@ impl EngineManager {
         } else {
             0
         };
+        // Mixed Emoji & English candidates in Chinese mode
+        opts.mixed_candidates = cfg.mixed_emoji || cfg.mixed_english;
+        opts.english = EnglishInputOptions {
+            mixed_candidates: cfg.mixed_english,
+            minimum_prefix: cfg.english_min_len.clamp(1, 8),
+            first_page_count: 1,
+        };
+        opts.expressive = MixedExpressiveOptions {
+            emoji_candidates: cfg.mixed_emoji,
+            kaomoji_candidates: false,
+            symbol_candidates: false,
+        };
+
         // Keep word lattice sentence decoding enabled, but disable heavy neural models.
         opts.sentence_association = SentenceAssociationOptions {
             word_lattice: true,
@@ -229,16 +258,46 @@ impl EngineManager {
         opts
     }
 
-    fn snapshot_dto(session: &Session, show_helpcode_hint: bool) -> EngineStateDto {
-        let snap = session.display_snapshot();
-        let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
-        let candidates = snap
+    fn display_candidates(
+        snap: &msime_engine::SessionSnapshot,
+        cfg: &LiteConfig,
+    ) -> Vec<CandidateDto> {
+        let dedicated_en = snap.dedicated_english;
+        let raw_letters: String = snap
+            .editing_text
+            .bytes()
+            .filter(|b| b.is_ascii_alphabetic())
+            .map(|b| (b as char).to_ascii_lowercase())
+            .collect();
+        let min_en_len = cfg.english_min_len.clamp(1, 8);
+        let allow_english = dedicated_en || (cfg.mixed_english && raw_letters.len() >= min_en_len);
+
+        struct Row {
+            dto: CandidateDto,
+            source: CandidateSource,
+        }
+
+        let mut rows: Vec<Row> = snap
             .candidates
             .iter()
             .enumerate()
-            .take(MAX_CANDIDATES)
-            .map(|(idx, item)| {
-                let ann = if show_helpcode_hint {
+            .filter_map(|(idx, item)| {
+                let source = snap
+                    .candidate_sources
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(CandidateSource::Database);
+                if !dedicated_en && source == CandidateSource::EnglishDictionary && !allow_english {
+                    return None;
+                }
+                if !dedicated_en && source == CandidateSource::Emoji && !cfg.mixed_emoji {
+                    return None;
+                }
+                let ann = if cfg.show_helpcode_hint
+                    && !matches!(
+                        source,
+                        CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                    ) {
                     snap.candidate_annotations
                         .get(idx)
                         .map(|s| s.to_ascii_lowercase())
@@ -246,13 +305,65 @@ impl EngineManager {
                 } else {
                     String::new()
                 };
-                CandidateDto {
-                    index: idx,
-                    word: item.word.to_string(),
-                    annotation: ann,
-                }
+                Some(Row {
+                    dto: CandidateDto {
+                        index: idx,
+                        word: item.word.to_string(),
+                        annotation: ann,
+                    },
+                    source,
+                })
             })
             .collect();
+
+        if !dedicated_en && !rows.is_empty() {
+            // Rule 1: In Chinese mode, always keep the best Chinese candidate at slot #1 (index 0).
+            if matches!(
+                rows[0].source,
+                CandidateSource::EnglishDictionary | CandidateSource::Emoji
+            ) {
+                if let Some(ch_pos) = rows.iter().position(|r| {
+                    !matches!(
+                        r.source,
+                        CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                    )
+                }) {
+                    let chinese_first = rows.remove(ch_pos);
+                    rows.insert(0, chinese_first);
+                }
+            }
+
+            // Rule 2: If mixed English is active, make sure an exact-match or top-ranked
+            // English word sits immediately at slot #2 (or right after a matched Emoji at slot #2).
+            if allow_english && rows.len() > 1 {
+                let target_slot = if rows[1].source == CandidateSource::Emoji {
+                    2.min(rows.len())
+                } else {
+                    1
+                };
+                if let Some(en_pos) = rows
+                    .iter()
+                    .position(|r| r.source == CandidateSource::EnglishDictionary)
+                {
+                    let is_exact = rows[en_pos].dto.word.eq_ignore_ascii_case(&raw_letters);
+                    if en_pos > target_slot && (is_exact || en_pos <= 6) {
+                        let en_row = rows.remove(en_pos);
+                        rows.insert(target_slot, en_row);
+                    }
+                }
+            }
+        }
+
+        rows.into_iter()
+            .take(MAX_CANDIDATES)
+            .map(|r| r.dto)
+            .collect()
+    }
+
+    fn snapshot_dto(session: &Session, cfg: &LiteConfig) -> EngineStateDto {
+        let snap = session.display_snapshot();
+        let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
+        let candidates = Self::display_candidates(&snap, cfg);
 
         EngineStateDto {
             composing,
@@ -264,16 +375,8 @@ impl EngineManager {
         }
     }
 
-    fn from_key_result(
-        session: &Session,
-        result: KeyResult,
-        show_helpcode_hint: bool,
-    ) -> EngineResponse {
-        EngineResponse::ok(
-            result.handled,
-            result.commit,
-            Self::snapshot_dto(session, show_helpcode_hint),
-        )
+    fn from_key_result(session: &Session, result: KeyResult, cfg: &LiteConfig) -> EngineResponse {
+        EngineResponse::ok(result.handled, result.commit, Self::snapshot_dto(session, cfg))
     }
 
     pub fn init(
@@ -327,7 +430,7 @@ impl EngineManager {
             Err(e) => return EngineResponse::err(format!("session creation failed: {e}")),
         };
 
-        let state = Self::snapshot_dto(&session, cfg.show_helpcode_hint);
+        let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -394,7 +497,7 @@ impl EngineManager {
             session.set_dedicated_english(true);
         }
 
-        let state = Self::snapshot_dto(&session, cfg.show_helpcode_hint);
+        let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -418,7 +521,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         let res = active.session.character(ch, shift_only);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn input_punctuation(&self, ch: u8) -> EngineResponse {
@@ -430,7 +533,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         let res = active.session.punctuation(ch);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn command(&self, cmd_id: i32) -> EngineResponse {
@@ -454,8 +557,18 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        let res = active.session.command(cmd);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        let res = if cmd == Command::CommitCandidate {
+            let snap = active.session.display_snapshot();
+            let displayed = Self::display_candidates(&snap, &active.config);
+            if let Some(first) = displayed.first() {
+                active.session.select(first.index)
+            } else {
+                active.session.command(cmd)
+            }
+        } else {
+            active.session.command(cmd)
+        };
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn select_candidate(&self, index: usize) -> EngineResponse {
@@ -467,7 +580,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         let res = active.session.select(index);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn select_edge(&self, index: usize, first_char: bool) -> EngineResponse {
@@ -484,7 +597,7 @@ impl EngineManager {
             CandidateEdge::LastHan
         };
         let res = active.session.select_edge(index, edge);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn finish_composition(&self) -> EngineResponse {
@@ -496,7 +609,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         let res = active.session.finish(0);
-        Self::from_key_result(&active.session, res, active.config.show_helpcode_hint)
+        Self::from_key_result(&active.session, res, &active.config)
     }
 
     pub fn set_dedicated_english(&self, enabled: bool) -> EngineResponse {
@@ -511,7 +624,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, active.config.show_helpcode_hint),
+            Self::snapshot_dto(&active.session, &active.config),
         )
     }
 
@@ -528,7 +641,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, active.config.show_helpcode_hint),
+            Self::snapshot_dto(&active.session, &active.config),
         )
     }
 
@@ -543,7 +656,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, active.config.show_helpcode_hint),
+            Self::snapshot_dto(&active.session, &active.config),
         )
     }
 
@@ -567,7 +680,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, active.config.show_helpcode_hint),
+            Self::snapshot_dto(&active.session, &active.config),
         )
     }
 
@@ -622,7 +735,7 @@ impl EngineManager {
             Ok(s) => s,
             Err(e) => return EngineResponse::err(format!("session creation failed: {e}")),
         };
-        let state = Self::snapshot_dto(&session, cfg.show_helpcode_hint);
+        let state = Self::snapshot_dto(&session, &cfg);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -689,6 +802,71 @@ mod smoke_tests {
         assert!(
             last.state.candidates.iter().any(|c| c.word == "你好"),
             "Expected '你好' in Xiaohe Shuangpin candidates for 'nihc', got: {:?}",
+            last.state.candidates
+        );
+
+        // Verify Emoji candidate (wwxn -> 微笑 + emoji right after)
+        mgr.command(3); // Cancel
+        for ch in b"wwxn" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert_eq!(
+            last.state.candidates.first().map(|c| c.word.as_str()),
+            Some("微笑"),
+            "Expected '微笑' at #1 for 'wwxn', got: {:?}",
+            last.state.candidates
+        );
+        assert!(
+            last.state.candidates.iter().take(4).any(|c| {
+                !c.word.chars().any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+                    && c.word.chars().any(|ch| ch as u32 >= 0x2600)
+            }),
+            "Expected an emoji candidate near top for 'wwxn', got: {:?}",
+            last.state.candidates
+        );
+
+        // Verify mixed English trigger length = 3: 'he' (2 letters) must NOT show 'he', 'hello' must have Chinese #1 & 'hello' #2
+        mgr.command(3);
+        for ch in b"he" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last.state.candidates.iter().any(|c| c.word.eq_ignore_ascii_case("he")),
+            "english_min_len=3 must NOT show 'he' for 2-letter input, got: {:?}",
+            last.state.candidates
+        );
+        for ch in b"llo" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.len() >= 2
+                && !last.state.candidates[0].word.eq_ignore_ascii_case("hello")
+                && last.state.candidates[1].word.eq_ignore_ascii_case("hello"),
+            "Expected Chinese #1 and 'hello' #2 for 'hello', got: {:?}",
+            last.state.candidates
+        );
+
+        // Verify mixed English trigger length = 2: 'he' shows Chinese #1 & 'he' #2
+        mgr.command(3);
+        let cfg2 = serde_json::json!({
+            "mixedEnglish": true,
+            "englishMinLen": 2,
+            "mixedEmoji": true
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg2).ok);
+        for ch in b"he" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.len() >= 2
+                && !last.state.candidates[0].word.eq_ignore_ascii_case("he")
+                && last.state.candidates[1].word.eq_ignore_ascii_case("he"),
+            "Expected Chinese #1 and 'he' #2 for 'he' with englishMinLen=2, got: {:?}",
             last.state.candidates
         );
 

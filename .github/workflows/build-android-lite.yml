@@ -18,9 +18,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.5.1，Release 将自动附加时间戳编号）'
+        description: 'APK 基础版本号（如 0.6.0，Release 将自动附加时间戳编号）'
         required: false
-        default: '0.5.1'
+        default: '0.6.0'
         type: string
   workflow_call:
     inputs:
@@ -35,7 +35,7 @@ on:
         type: boolean
       version_name:
         required: false
-        default: '0.5.1'
+        default: '0.6.0'
         type: string
       release_note_extra:
         required: false
@@ -151,6 +151,7 @@ jobs:
           WANTED = {
               "msime-pinyin.db",
               "msime-english.db",
+              "msime-others.db",
               "msime-scowl_Copyright.txt",
               "msime-bigram.bin",
               "msime-trigram.bin",
@@ -211,10 +212,26 @@ jobs:
             echo "Skipping bundled helpcode tables (users can import custom .txt in Settings)."
           fi
 
+      - name: Run real-dictionary smoke test (Shuangpin, Emoji & mixed English)
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="$RUNNER_TEMP/msime-smoke-res"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "$SMOKE_DIR/helpcodes"
+          cp platforms/android-lite/app/src/main/assets/msime-data/* "$SMOKE_DIR/"
+          if [ -d platforms/android-lite/app/src/main/assets/helpcodes ]; then
+            cp -r platforms/android-lite/app/src/main/assets/helpcodes/* "$SMOKE_DIR/helpcodes/" || true
+          fi
+          MSIME_SMOKE_DICT_DIR="$SMOKE_DIR" cargo test \
+            --manifest-path platforms/android-lite/rust-jni/Cargo.toml \
+            smoke_test_dictionary_compat_when_env_set \
+            -- --nocapture
+          rm -rf "$SMOKE_DIR"
+
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.5.1' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.6.0' }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
           MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}

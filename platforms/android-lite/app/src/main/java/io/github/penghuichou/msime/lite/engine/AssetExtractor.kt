@@ -37,6 +37,7 @@ object AssetExtractor {
         val needsExtract = !stampFile.isFile ||
             runCatching { stampFile.readText().trim() }.getOrNull() != expectedStamp ||
             !File(resourcesDir, "msime-pinyin.db").isFile ||
+            !File(resourcesDir, "msime-others.db").isFile ||
             !File(resourcesDir, "helpcodes/xiaohe_helpcode.txt").isFile
 
         if (needsExtract) {

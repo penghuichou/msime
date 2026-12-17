@@ -207,7 +207,8 @@ class SettingsActivity : AppCompatActivity() {
         // Group 1: Core input (Scheme & Helpcode)
         val schemeSub = buildString {
             append(prefs.activeChineseSchemeLabel())
-            if (prefs.autocorrect) append(" · 纠错开")
+            if (prefs.mixedEmoji) append(" · Emoji")
+            if (prefs.mixedEnglish) append(" · 英混(${prefs.englishMinLen}字)")
         }
         val hcSub = if (!prefs.helpcodeEnabled) {
             "已关闭"
@@ -345,6 +346,20 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("拼写纠错", "自动纠正相邻误触与字母颠倒", prefs.autocorrect) {
                 prefs.autocorrect = it
+            })
+        })
+
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("候选词 Emoji 联想", "输入中文词时在候选栏紧随推荐对应 Emoji（如 微笑 → 😊）", prefs.mixedEmoji) {
+                prefs.mixedEmoji = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("中文下混输英文单词", "双拼/全拼下第 1 位保持中文，第 2 位显示匹配的英文词", prefs.mixedEnglish) {
+                prefs.mixedEnglish = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSliderRow("英文候选触发字母数", 2f, 6f, prefs.englishMinLen.toFloat(), 1f) { v ->
+                prefs.englishMinLen = v.toInt()
             })
         })
     }

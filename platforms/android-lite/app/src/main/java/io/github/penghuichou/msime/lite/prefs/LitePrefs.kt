@@ -100,6 +100,28 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    var mixedEmoji: Boolean
+        get() = prefs.getBoolean(KEY_MIXED_EMOJI, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MIXED_EMOJI, value).apply()
+            bumpConfigVersion()
+        }
+
+    var mixedEnglish: Boolean
+        get() = prefs.getBoolean(KEY_MIXED_ENGLISH, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MIXED_ENGLISH, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** Minimum letters before mixed English candidates appear in Chinese mode (2..6, default 3) */
+    var englishMinLen: Int
+        get() = prefs.getInt(KEY_ENGLISH_MIN_LEN, 3).coerceIn(2, 6)
+        set(value) {
+            prefs.edit().putInt(KEY_ENGLISH_MIN_LEN, value.coerceIn(2, 6)).apply()
+            bumpConfigVersion()
+        }
+
     var hapticsEnabled: Boolean
         get() = prefs.getBoolean(KEY_HAPTICS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, value).apply()
@@ -196,6 +218,9 @@ class LitePrefs(context: Context) {
         put("autocorrect", autocorrect)
         put("learning", learning)
         put("shuangpinPreeditRaw", shuangpinPreeditRaw)
+        put("mixedEmoji", mixedEmoji)
+        put("mixedEnglish", mixedEnglish)
+        put("englishMinLen", englishMinLen)
     }.toString()
 
     companion object {
@@ -220,6 +245,9 @@ class LitePrefs(context: Context) {
         private const val KEY_SHUANGPIN_PREEDIT_RAW = "shuangpin_preedit_raw"
         private const val KEY_AUTOCORRECT = "autocorrect"
         private const val KEY_LEARNING = "learning"
+        private const val KEY_MIXED_EMOJI = "mixed_emoji"
+        private const val KEY_MIXED_ENGLISH = "mixed_english"
+        private const val KEY_ENGLISH_MIN_LEN = "english_min_len"
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_HAPTICS_STRENGTH = "haptics_strength"
         private const val KEY_SOUND_ENABLED = "sound_enabled"

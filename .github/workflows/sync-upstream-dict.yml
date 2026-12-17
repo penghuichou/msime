@@ -37,6 +37,7 @@ jobs:
           WANTED_ARTIFACTS = {
               "msime-pinyin.db",
               "msime-english.db",
+              "msime-others.db",
               "msime-scowl_Copyright.txt",
               "msime-bigram.bin",
               "msime-trigram.bin",

@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -78,6 +79,7 @@ class GboardKeyboardView(
     private var pressedKey: LaidOutKey? = null
     private var downX = 0f
     private var downY = 0f
+    private var downTimeMs = 0L
     private var longPressTriggered = false
     private var swipeDownArmed = false
     private var spaceSliding = false
@@ -86,8 +88,11 @@ class GboardKeyboardView(
 
     private val spaceStepPx = 12f * density
     private val backspaceSwipeThresholdPx = 44f * density
-    private val swipeDownThresholdPx = 20f * density
-    private val swipeDownCancelPx = 10f * density
+    private val swipeDownThresholdPx = 32f * density
+    private val swipeDownFastThresholdPx = 42f * density
+    private val swipeDownLockPx = 14f * density
+    private val swipeDownCancelPx = 16f * density
+    private val swipeDownMinHoldMs = 55L
 
     private val longPressRunnable = Runnable {
         val k = pressedKey ?: return@Runnable
@@ -283,37 +288,73 @@ class GboardKeyboardView(
         }
     }
 
+    private fun beginPointerOnKey(pointerId: Int, x: Float, y: Float) {
+        activePointerId = pointerId
+        downX = x
+        downY = y
+        downTimeMs = SystemClock.uptimeMillis()
+        longPressTriggered = false
+        swipeDownArmed = false
+        spaceSliding = false
+        backspaceSwiped = false
+
+        val hit = findKey(x, y)
+        pressedKey = hit
+        if (hit != null) {
+            feedback.performFeedback(hit.spec.feedbackZone)
+            if (prefs.keyPopupEnabled &&
+                (hit.spec.action == KeyActionType.CHAR || hit.spec.action == KeyActionType.LITERAL)
+            ) {
+                popupPreview.show(this, hit.drawRect, hit.spec.label)
+            }
+            spaceLastStepX = x
+            handler.removeCallbacks(longPressRunnable)
+            handler.removeCallbacks(backspaceRepeatRunnable)
+            val delay = when (hit.spec.action) {
+                KeyActionType.BACKSPACE -> 340L
+                KeyActionType.SPACE -> 420L
+                else -> 360L
+            }
+            handler.postDelayed(longPressRunnable, delay)
+        }
+    }
+
+    private fun finishActiveKey(commitKey: Boolean) {
+        handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(backspaceRepeatRunnable)
+        popupPreview.dismiss()
+        val k = pressedKey
+        val wasSwipeDown = swipeDownArmed
+        val shouldEmit = commitKey && k != null && !longPressTriggered && !spaceSliding && !backspaceSwiped
+        pressedKey = null
+        swipeDownArmed = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (shouldEmit && k != null) {
+            if (wasSwipeDown) {
+                listener?.onKeyLongPress(k.spec)
+            } else {
+                listener?.onKeyTap(k.spec)
+            }
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val idx = event.actionIndex
-                activePointerId = event.getPointerId(idx)
-                downX = event.getX(idx)
-                downY = event.getY(idx)
-                longPressTriggered = false
-                swipeDownArmed = false
-                spaceSliding = false
-                backspaceSwiped = false
+                beginPointerOnKey(event.getPointerId(idx), event.getX(idx), event.getY(idx))
+                invalidate()
+                return true
+            }
 
-                val hit = findKey(downX, downY)
-                pressedKey = hit
-                if (hit != null) {
-                    feedback.performFeedback(hit.spec.feedbackZone)
-                    if (prefs.keyPopupEnabled &&
-                        (hit.spec.action == KeyActionType.CHAR || hit.spec.action == KeyActionType.LITERAL)
-                    ) {
-                        popupPreview.show(this, hit.drawRect, hit.spec.label)
-                    }
-                    spaceLastStepX = downX
-                    handler.removeCallbacks(longPressRunnable)
-                    handler.removeCallbacks(backspaceRepeatRunnable)
-                    val delay = when (hit.spec.action) {
-                        KeyActionType.BACKSPACE -> 340L
-                        KeyActionType.SPACE -> 420L
-                        else -> 360L
-                    }
-                    handler.postDelayed(longPressRunnable, delay)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Fast two-thumb typing rollover: commit the previous finger's key cleanly
+                // and immediately transfer active focus to the newly pressed finger.
+                if (activePointerId != MotionEvent.INVALID_POINTER_ID && pressedKey != null) {
+                    finishActiveKey(commitKey = true)
                 }
+                val idx = event.actionIndex
+                beginPointerOnKey(event.getPointerId(idx), event.getX(idx), event.getY(idx))
                 invalidate()
                 return true
             }
@@ -354,12 +395,18 @@ class GboardKeyboardView(
                     return true
                 }
 
-                if (prefs.swipeDownSymbolEnabled && !longPressTriggered && k.spec.longPressText.isNotEmpty() &&
+                val dy = y - downY
+                val dx = abs(x - downX)
+                val canSwipeDown = prefs.swipeDownSymbolEnabled && !longPressTriggered && k.spec.longPressText.isNotEmpty() &&
                     (k.spec.action == KeyActionType.CHAR || k.spec.action == KeyActionType.COMMA || k.spec.action == KeyActionType.PERIOD)
-                ) {
-                    val dy = y - downY
-                    val dx = abs(x - downX)
-                    if (!swipeDownArmed && dy > swipeDownThresholdPx && dy > dx * 1.05f) {
+                var pullingDownIntent = false
+
+                if (canSwipeDown) {
+                    val holdMs = SystemClock.uptimeMillis() - downTimeMs
+                    val verticalCone = dy > dx * 1.55f
+                    if (!swipeDownArmed && verticalCone &&
+                        ((dy > swipeDownThresholdPx && holdMs >= swipeDownMinHoldMs) || dy > swipeDownFastThresholdPx)
+                    ) {
                         swipeDownArmed = true
                         handler.removeCallbacks(longPressRunnable)
                         feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
@@ -377,10 +424,14 @@ class GboardKeyboardView(
                         return true
                     } else if (swipeDownArmed) {
                         return true
+                    } else if (dy > swipeDownLockPx && dy > dx * 1.35f) {
+                        // Finger is deliberately pulling downward on this key; keep it locked
+                        // so moving across the bottom edge doesn't switch to the row below.
+                        pullingDownIntent = true
                     }
                 }
 
-                if (!longPressTriggered && !swipeDownArmed) {
+                if (!longPressTriggered && !swipeDownArmed && !pullingDownIntent) {
                     val movedHit = findKey(x, y)
                     if (movedHit != null && movedHit !== pressedKey &&
                         (movedHit.spec.action == KeyActionType.CHAR || movedHit.spec.action == KeyActionType.LITERAL)
@@ -388,6 +439,7 @@ class GboardKeyboardView(
                         pressedKey = movedHit
                         downX = x
                         downY = y
+                        downTimeMs = SystemClock.uptimeMillis()
                         handler.removeCallbacks(longPressRunnable)
                         handler.postDelayed(longPressRunnable, 360L)
                         if (prefs.keyPopupEnabled) {
@@ -399,33 +451,28 @@ class GboardKeyboardView(
                 return true
             }
 
+            MotionEvent.ACTION_POINTER_UP -> {
+                val idx = event.actionIndex
+                if (event.getPointerId(idx) == activePointerId) {
+                    finishActiveKey(commitKey = true)
+                    invalidate()
+                }
+                return true
+            }
+
             MotionEvent.ACTION_UP -> {
-                handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(backspaceRepeatRunnable)
-                popupPreview.dismiss()
-                val k = pressedKey
-                val wasSwipeDown = swipeDownArmed
-                pressedKey = null
-                swipeDownArmed = false
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                if (k != null && !longPressTriggered && !spaceSliding && !backspaceSwiped) {
-                    if (wasSwipeDown) {
-                        listener?.onKeyLongPress(k.spec)
-                    } else {
-                        listener?.onKeyTap(k.spec)
-                    }
+                val idx = event.actionIndex
+                if (event.getPointerId(idx) == activePointerId) {
+                    finishActiveKey(commitKey = true)
+                } else {
+                    finishActiveKey(commitKey = false)
                 }
                 invalidate()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(backspaceRepeatRunnable)
-                popupPreview.dismiss()
-                pressedKey = null
-                swipeDownArmed = false
-                activePointerId = MotionEvent.INVALID_POINTER_ID
+                finishActiveKey(commitKey = false)
                 invalidate()
                 return true
             }
