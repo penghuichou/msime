@@ -1,23 +1,32 @@
 package io.github.penghuichou.msime.lite.ui
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.theme.MonetPalette
+import kotlin.math.hypot
 
 /**
- * Fixed-height Quick Switcher Panel (opened by toolbar ⊞ icon OR long-pressing Spacebar):
- * - Switch input scheme: 小鹤双拼 / 自然码双拼 / 全拼 / English
- * - Switch helpcode schema: 小鹤形码 / 自然码辅助码
- * - Quick toggle: 直接辅助码 / 逗号四码收缩
+ * Pixel Gboard-faithful Feature Drawer (⊞):
+ * - Normal mode: 2-column pill buttons for tools not pinned on the top toolbar + bottom-right [✎] edit button
+ * - Edit mode: "按住并拖动即可自定义" header + outlined pill tray where any tool can be dragged onto
+ *   any of the 5 toolbar slots to replace/customize it.
  */
 class QuickMenuPanelView(
     context: Context,
@@ -26,33 +35,68 @@ class QuickMenuPanelView(
 ) : LinearLayout(context) {
 
     interface Listener {
-        fun onSelectScheme(scheme: String, shuangpinProfile: String, englishMode: Boolean)
-        fun onSelectHelpcodeSchema(schema: String)
-        fun onToggleDirectHelpcode()
-        fun onToggleCommaNarrowing()
-        fun onStartResize()
-        fun onCloseQuickMenu()
+        fun onDrawerToolClick(tool: ToolbarTool)
+        fun onEnterEditMode()
+        fun onStartDragFromDrawer(tool: ToolbarTool, startRawX: Float, startRawY: Float)
+        fun onDragMove(rawX: Float, rawY: Float)
+        fun onDragEnd(rawX: Float, rawY: Float, cancelled: Boolean)
     }
 
     var listener: Listener? = null
 
     private val density = context.resources.displayMetrics.density
     private var palette = MonetPalette.resolve(context)
-    private var englishActive = false
+    private var editMode = false
+    private var pinnedTools: List<ToolbarTool> = ToolbarTool.DEFAULT_PINNED
+    private var englishMode = false
+    private var draggingTool: ToolbarTool? = null
 
-    private val container = LinearLayout(context).apply {
-        orientation = VERTICAL
-        setPadding(dp(12), dp(8), dp(12), dp(10))
+    private val hintText = TextView(context).apply {
+        text = "按住并拖动即可自定义"
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setPadding(0, dp(4), 0, dp(8))
+        visibility = View.GONE
+    }
+
+    private val gridContainer = GridLayout(context).apply {
+        columnCount = 2
     }
 
     private val scrollView = ScrollView(context).apply {
         overScrollMode = OVER_SCROLL_NEVER
-        addView(container, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(
+            gridContainer,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    private val footerRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(4), dp(14), dp(8))
+    }
+
+    private val editBtn = ImageView(context).apply {
+        setImageResource(R.drawable.ic_toolbar_edit)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        setOnClickListener {
+            feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+            listener?.onEnterEditMode()
+        }
     }
 
     init {
         orientation = VERTICAL
+        setPadding(dp(10), dp(6), dp(10), dp(4))
+
+        addView(hintText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        footerRow.addView(editBtn, LayoutParams(dp(56), dp(34)))
+        addView(footerRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
         applyPalette(palette)
     }
 
@@ -61,160 +105,164 @@ class QuickMenuPanelView(
     fun applyPalette(newPalette: MonetPalette) {
         palette = newPalette
         setBackgroundColor(newPalette.keyboardBg)
-        refresh(englishActive)
+        hintText.setTextColor(newPalette.keyText)
+        editBtn.setColorFilter(newPalette.keyText)
+        editBtn.background = GradientDrawable().apply {
+            cornerRadius = 17f * density
+            setColor(Color.TRANSPARENT)
+            setStroke((1.2f * density).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(newPalette.keyText, 120))
+        }
+        render()
     }
 
-    fun refresh(isEnglishMode: Boolean) {
-        englishActive = isEnglishMode
-        container.removeAllViews()
+    fun refresh(pinned: List<ToolbarTool>, isEditMode: Boolean, isEnglishMode: Boolean) {
+        pinnedTools = pinned
+        editMode = isEditMode
+        englishMode = isEnglishMode
+        draggingTool = null
+        render()
+    }
 
-        // Header row
-        val header = LinearLayout(context).apply {
+    fun setDraggingTool(tool: ToolbarTool?) {
+        draggingTool = tool
+        render()
+    }
+
+    fun getDrawerBoundsInWindow(): Rect {
+        val loc = IntArray(2)
+        scrollView.getLocationInWindow(loc)
+        return Rect(loc[0], loc[1], loc[0] + scrollView.width, loc[1] + scrollView.height)
+    }
+
+    private fun render() {
+        hintText.visibility = if (editMode) View.VISIBLE else View.GONE
+        footerRow.visibility = if (editMode) View.GONE else View.VISIBLE
+
+        scrollView.background = if (editMode) {
+            GradientDrawable().apply {
+                cornerRadius = 22f * density
+                setColor(Color.TRANSPARENT)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.keyText, 130))
+            }
+        } else {
+            null
+        }
+        val trayPad = if (editMode) dp(8) else dp(4)
+        scrollView.setPadding(trayPad, trayPad, trayPad, trayPad)
+
+        gridContainer.removeAllViews()
+        val unpinned = ToolbarTool.entries.filter { it !in pinnedTools }
+
+        for (tool in unpinned) {
+            val pill = buildToolPill(tool)
+            val lp = GridLayout.LayoutParams().apply {
+                width = 0
+                height = dp(48)
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(dp(5), dp(5), dp(5), dp(5))
+            }
+            gridContainer.addView(pill, lp)
+        }
+    }
+
+    private fun buildToolPill(tool: ToolbarTool): LinearLayout {
+        val statusSuffix = when (tool) {
+            ToolbarTool.DIRECT_HELPCODE -> if (prefs.helpcodeEnabled && prefs.directHelpcode) " · 开" else " · 关"
+            ToolbarTool.COMMA_NARROW -> if (prefs.helpcodeEnabled && prefs.directHelpcode && prefs.commaNarrowing) " · 开" else " · 关"
+            ToolbarTool.LANG_TOGGLE -> if (englishMode) " · En" else " · 中"
+            else -> ""
+        }
+
+        val pill = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(14), 0)
+            background = GradientDrawable().apply {
+                cornerRadius = 24f * density
+                setColor(palette.keyNormalBg)
+            }
+            alpha = if (tool == draggingTool) 0.35f else 1f
+            isClickable = true
+            isFocusable = true
         }
+
+        val icon = ImageView(context).apply {
+            setImageResource(tool.iconRes)
+            setColorFilter(palette.keyText)
+        }
+        pill.addView(icon, LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+
         val title = TextView(context).apply {
-            text = "输入方案与辅助码"
+            text = tool.label + statusSuffix
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(palette.keyText)
+            maxLines = 1
         }
-        val resizeBtn = createPill("调整大小", false) {
-            listener?.onStartResize()
+        pill.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        if (tool.hasChevron) {
+            val chevron = ImageView(context).apply {
+                setImageResource(R.drawable.ic_toolbar_chevron_right)
+                setColorFilter(palette.toolbarIcon)
+            }
+            pill.addView(chevron, LayoutParams(dp(18), dp(18)))
         }
-        val closeBtn = createPill("返回", true) {
-            listener?.onCloseQuickMenu()
+
+        if (editMode) {
+            val slopPx = 6f * density
+            var downRawX = 0f
+            var downRawY = 0f
+            var dragging = false
+            pill.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        dragging = false
+                        true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        if (!dragging && hypot(event.rawX - downRawX, event.rawY - downRawY) > slopPx) {
+                            dragging = true
+                            listener?.onStartDragFromDrawer(tool, event.rawX, event.rawY)
+                        }
+                        if (dragging) {
+                            listener?.onDragMove(event.rawX, event.rawY)
+                        }
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        if (dragging) {
+                            listener?.onDragEnd(event.rawX, event.rawY, cancelled = false)
+                            dragging = false
+                        }
+                        true
+                    }
+
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        if (dragging) {
+                            listener?.onDragEnd(event.rawX, event.rawY, cancelled = true)
+                            dragging = false
+                        }
+                        true
+                    }
+
+                    else -> false
+                }
+            }
+        } else {
+            pill.setOnClickListener {
+                feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                listener?.onDrawerToolClick(tool)
+            }
         }
-        header.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(resizeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
-        header.addView(closeBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
-        container.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(10)
-        })
-
-        // Section 1: Input schemes (2x2 clean grid)
-        container.addView(sectionLabel("输入方案（也可长按空格键呼出）"))
-        val row1 = LinearLayout(context).apply { orientation = HORIZONTAL }
-        row1.addView(
-            createOptionCard(
-                "小鹤双拼",
-                !englishActive && prefs.scheme == LitePrefs.SCHEME_SHUANGPIN && prefs.shuangpinProfile == LitePrefs.PROFILE_XIAOHE
-            ) {
-                listener?.onSelectScheme(LitePrefs.SCHEME_SHUANGPIN, LitePrefs.PROFILE_XIAOHE, false)
-            },
-            LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) }
-        )
-        row1.addView(
-            createOptionCard(
-                "自然码双拼",
-                !englishActive && prefs.scheme == LitePrefs.SCHEME_SHUANGPIN && prefs.shuangpinProfile == LitePrefs.PROFILE_ZIRANMA
-            ) {
-                listener?.onSelectScheme(LitePrefs.SCHEME_SHUANGPIN, LitePrefs.PROFILE_ZIRANMA, false)
-            },
-            LayoutParams(0, dp(42), 1f)
-        )
-        container.addView(row1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-
-        val row2 = LinearLayout(context).apply { orientation = HORIZONTAL }
-        row2.addView(
-            createOptionCard(
-                "全拼",
-                !englishActive && prefs.scheme == LitePrefs.SCHEME_QUANPIN
-            ) {
-                listener?.onSelectScheme(LitePrefs.SCHEME_QUANPIN, prefs.shuangpinProfile, false)
-            },
-            LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) }
-        )
-        row2.addView(
-            createOptionCard("English", englishActive) {
-                listener?.onSelectScheme(prefs.scheme, prefs.shuangpinProfile, true)
-            },
-            LayoutParams(0, dp(42), 1f)
-        )
-        container.addView(row2, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(12)
-        })
-
-        // Section 2: Helpcode controls
-        container.addView(sectionLabel("辅助码与四码收缩"))
-        val row3 = LinearLayout(context).apply { orientation = HORIZONTAL }
-        row3.addView(
-            createOptionCard("小鹤形码", prefs.helpcodeEnabled && prefs.helpcodeSchema == LitePrefs.HELPCODE_XIAOHE) {
-                listener?.onSelectHelpcodeSchema(LitePrefs.HELPCODE_XIAOHE)
-                refresh(englishActive)
-            },
-            LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
-        )
-        row3.addView(
-            createOptionCard("自然码辅码", prefs.helpcodeEnabled && prefs.helpcodeSchema == LitePrefs.HELPCODE_ZIRANMA) {
-                listener?.onSelectHelpcodeSchema(LitePrefs.HELPCODE_ZIRANMA)
-                refresh(englishActive)
-            },
-            LayoutParams(0, dp(40), 1f)
-        )
-        container.addView(row3, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-
-        val row4 = LinearLayout(context).apply { orientation = HORIZONTAL }
-        val directOn = prefs.helpcodeEnabled && prefs.directHelpcode
-        val commaOn = directOn && prefs.commaNarrowing
-        row4.addView(
-            createOptionCard(if (directOn) "直接辅助：开" else "直接辅助：关", directOn) {
-                listener?.onToggleDirectHelpcode()
-                refresh(englishActive)
-            },
-            LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
-        )
-        row4.addView(
-            createOptionCard(if (commaOn) "逗号收缩：开" else "逗号收缩：关", commaOn) {
-                listener?.onToggleCommaNarrowing()
-                refresh(englishActive)
-            },
-            LayoutParams(0, dp(40), 1f)
-        )
-        container.addView(row4, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    }
-
-    private fun sectionLabel(text: String): TextView = TextView(context).apply {
-        this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setTextColor(palette.toolbarIcon)
-        setPadding(dp(2), 0, 0, dp(6))
-    }
-
-    private fun createOptionCard(label: String, selected: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = GradientDrawable().apply {
-            cornerRadius = 12f * density
-            setColor(if (selected) palette.chipActiveBg else palette.keyNormalBg)
-        }
-        setTextColor(if (selected) palette.chipActiveFg else palette.keyText)
-        setOnClickListener {
-            feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-            onClick()
-        }
-    }
-
-    private fun createPill(label: String, primary: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
-        text = label
-        gravity = Gravity.CENTER
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(dp(14), 0, dp(14), 0)
-        background = GradientDrawable().apply {
-            cornerRadius = 16f * density
-            setColor(if (primary) palette.keyPillBg else palette.chipInactiveBg)
-        }
-        setTextColor(if (primary) palette.keyPillFg else palette.chipInactiveFg)
-        setOnClickListener {
-            feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-            onClick()
-        }
+        return pill
     }
 }

@@ -13,7 +13,7 @@ use msime_engine::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_CANDIDATES: usize = 48;
+const MAX_CANDIDATES: usize = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

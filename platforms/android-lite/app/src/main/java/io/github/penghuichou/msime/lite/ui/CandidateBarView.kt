@@ -1,6 +1,8 @@
 package io.github.penghuichou.msime.lite.ui
 
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
@@ -10,35 +12,45 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
-import androidx.annotation.DrawableRes
 import androidx.core.graphics.ColorUtils
 import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.theme.MonetPalette
+import kotlin.math.hypot
 
 /**
- * Clean Pixel Gboard-style 46dp icon toolbar (no cluttered status labels):
- * - Idle mode: [⊞ Quick Menu] [📋 Clipboard] [☺ Emoji] [中/En Lang] [⚙ Settings] ... [🎙 Voice]
- * - Composing mode: compact preedit line + horizontally scrollable candidates + expand chevron.
+ * Pixel Gboard-style 48dp top bar:
+ * - Idle mode: Fixed [⊞ / ✕ / ✓] on far left | 5 evenly distributed customizable larger tool icons | Fixed [🎙] on far right
+ * - Edit mode: Outlined pill tray wrapping the 5 draggable tool pills (matches Gboard customize toolbar)
+ * - Composing mode: Gboard-style floating wrap-content preedit tab + horizontally scrollable candidates + expand chevron
  */
 class CandidateBarView(context: Context) : LinearLayout(context) {
+
+    enum class LeftButtonMode {
+        MENU,
+        CLOSE,
+        DONE_EDIT,
+    }
 
     interface Listener {
         fun onCandidateClick(index: Int)
         fun onCandidateLongClick(index: Int)
         fun onToggleExpandCandidates()
-        fun onQuickMenuClick()
-        fun onClipboardClick()
-        fun onEmojiToolbarClick()
-        fun onLangToggleClick()
-        fun onSettingsClick()
+        fun onLeftActionClick()
+        fun onToolbarToolClick(tool: ToolbarTool)
+        fun onToolbarToolLongPress(tool: ToolbarTool)
+        fun onStartDragFromToolbar(slotIndex: Int, tool: ToolbarTool, startRawX: Float, startRawY: Float)
+        fun onDragMove(rawX: Float, rawY: Float)
+        fun onDragEnd(rawX: Float, rawY: Float, cancelled: Boolean)
         fun onVoiceClick()
     }
 
@@ -75,22 +87,34 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private val toolbarRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(8), 0, dp(10), 0)
+        setPadding(dp(8), 0, dp(8), 0)
+    }
+
+    private val leftActionBtn = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setImageResource(R.drawable.ic_toolbar_grid)
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setOnClickListener { listener?.onLeftActionClick() }
+    }
+
+    private val middleTray = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
 
     private val statusTextView = TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(6), 0, dp(6), 0)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        gravity = Gravity.CENTER
+        setPadding(dp(8), 0, dp(8), 0)
         visibility = View.GONE
     }
 
-    private val quickMenuBtn = createToolbarIcon(R.drawable.ic_toolbar_grid) { listener?.onQuickMenuClick() }
-    private val clipboardBtn = createToolbarIcon(R.drawable.ic_toolbar_clipboard) { listener?.onClipboardClick() }
-    private val emojiBtn = createToolbarIcon(R.drawable.ic_key_emoji) { listener?.onEmojiToolbarClick() }
-    private val langBtn = createToolbarIcon(R.drawable.ic_toolbar_lang) { listener?.onLangToggleClick() }
-    private val settingsBtn = createToolbarIcon(R.drawable.ic_toolbar_settings) { listener?.onSettingsClick() }
-    private val voiceBtn = createToolbarIcon(R.drawable.ic_toolbar_mic) { listener?.onVoiceClick() }
+    private val voiceBtn = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setImageResource(R.drawable.ic_toolbar_mic)
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setOnClickListener { listener?.onVoiceClick() }
+    }
 
     private val candidateRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -109,10 +133,20 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         setPadding(dp(6), 0, dp(6), 0)
     }
 
-    private val expandBtn = createToolbarIcon(R.drawable.ic_toolbar_chevron_down) {
-        listener?.onToggleExpandCandidates()
+    private val expandBtn = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setImageResource(R.drawable.ic_toolbar_chevron_down)
+        setPadding(dp(9), dp(9), dp(9), dp(9))
+        setOnClickListener { listener?.onToggleExpandCandidates() }
     }
 
+    private var pinnedTools: List<ToolbarTool> = ToolbarTool.DEFAULT_PINNED
+    private val slotViews = ArrayList<FrameLayout>(ToolbarTool.TOOLBAR_SLOT_COUNT)
+    private val slotIcons = ArrayList<ImageView>(ToolbarTool.TOOLBAR_SLOT_COUNT)
+    private var leftButtonMode = LeftButtonMode.MENU
+    private var editMode = false
+    private var highlightedDropSlot = -1
+    private var draggingSlotIndex = -1
     private var expanded = false
     private var candidateFontSizeSp = 20f
 
@@ -123,37 +157,217 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
 
-        // Gboard-style evenly distributed tool icons + far-right circular mic (fixed 48dp height = zero vertical jump)
-        val iconLP = { LayoutParams(dp(42), dp(38)).apply { marginEnd = dp(4) } }
-        toolbarRow.addView(quickMenuBtn, iconLP())
-        toolbarRow.addView(clipboardBtn, iconLP())
-        toolbarRow.addView(emojiBtn, iconLP())
-        toolbarRow.addView(langBtn, iconLP())
-        toolbarRow.addView(settingsBtn, iconLP())
-        toolbarRow.addView(statusTextView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        toolbarRow.addView(View(context), LayoutParams(0, 1, 1f))
-        toolbarRow.addView(voiceBtn, LayoutParams(dp(36), dp(36)))
+        toolbarRow.addView(leftActionBtn, LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
+        toolbarRow.addView(middleTray, LayoutParams(0, dp(38), 1f))
+        toolbarRow.addView(statusTextView, LayoutParams(0, dp(38), 1f))
+        toolbarRow.addView(voiceBtn, LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
         addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
-        // Candidate row
         candidateScroll.addView(
             candidateContainer,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         candidateRow.addView(candidateScroll, LayoutParams(0, dp(48), 1f))
-        candidateRow.addView(expandBtn, LayoutParams(dp(42), dp(48)))
+        candidateRow.addView(expandBtn, LayoutParams(dp(44), dp(48)))
         addView(candidateRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
+        rebuildToolbarSlots()
         applyPalette(palette)
     }
 
     private fun dp(value: Int): Int = (value * density).toInt()
 
-    private fun createToolbarIcon(@DrawableRes iconRes: Int, onClick: () -> Unit): ImageView = ImageView(context).apply {
-        setImageResource(iconRes)
-        scaleType = ImageView.ScaleType.CENTER_INSIDE
-        setPadding(dp(9), dp(8), dp(9), dp(8))
-        setOnClickListener { onClick() }
+    fun setPinnedTools(tools: List<ToolbarTool>) {
+        pinnedTools = tools
+        rebuildToolbarSlots()
+    }
+
+    fun setToolbarMode(leftMode: LeftButtonMode, isEditMode: Boolean) {
+        leftButtonMode = leftMode
+        editMode = isEditMode
+        highlightedDropSlot = -1
+        draggingSlotIndex = -1
+        styleLeftButton()
+        rebuildToolbarSlots()
+    }
+
+    fun setHighlightedDropSlot(slotIndex: Int) {
+        if (highlightedDropSlot == slotIndex) return
+        highlightedDropSlot = slotIndex
+        styleMiddleSlots()
+    }
+
+    fun setDraggingSlot(slotIndex: Int) {
+        if (draggingSlotIndex == slotIndex) return
+        draggingSlotIndex = slotIndex
+        styleMiddleSlots()
+    }
+
+    fun getToolbarSlotRectsInWindow(): List<Rect> {
+        val loc = IntArray(2)
+        return slotViews.map { v ->
+            v.getLocationInWindow(loc)
+            Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+        }
+    }
+
+    private fun rebuildToolbarSlots() {
+        middleTray.removeAllViews()
+        slotViews.clear()
+        slotIcons.clear()
+
+        val trayPadH = if (editMode) dp(4) else 0
+        middleTray.setPadding(trayPadH, dp(3), trayPadH, dp(3))
+
+        pinnedTools.forEachIndexed { idx, tool ->
+            val slot = FrameLayout(context).apply {
+                isClickable = true
+                isFocusable = true
+            }
+            val icon = ImageView(context).apply {
+                setImageResource(tool.iconRes)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                // Generous, crisp icon sizing balanced across 5 slots (matches Gboard)
+                val pad = if (editMode) dp(5) else dp(4)
+                setPadding(pad, pad, pad, pad)
+            }
+            val iconSize = if (editMode) dp(30) else dp(32)
+            slot.addView(icon, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+
+            if (editMode) {
+                attachEditDragTouch(slot, idx, tool)
+            } else {
+                slot.setOnClickListener { listener?.onToolbarToolClick(tool) }
+                slot.setOnLongClickListener {
+                    listener?.onToolbarToolLongPress(tool)
+                    true
+                }
+            }
+
+            slotViews.add(slot)
+            slotIcons.add(icon)
+            val lp = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                if (editMode) {
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
+                }
+            }
+            middleTray.addView(slot, lp)
+        }
+
+        styleMiddleTray()
+        styleMiddleSlots()
+    }
+
+    private fun attachEditDragTouch(view: View, slotIndex: Int, tool: ToolbarTool) {
+        val slopPx = 6f * density
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragging = false
+
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragging = false
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && hypot(event.rawX - downRawX, event.rawY - downRawY) > slopPx) {
+                        dragging = true
+                        listener?.onStartDragFromToolbar(slotIndex, tool, event.rawX, event.rawY)
+                    }
+                    if (dragging) {
+                        listener?.onDragMove(event.rawX, event.rawY)
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        listener?.onDragEnd(event.rawX, event.rawY, cancelled = false)
+                        dragging = false
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        listener?.onDragEnd(event.rawX, event.rawY, cancelled = true)
+                        dragging = false
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun styleLeftButton() {
+        when (leftButtonMode) {
+            LeftButtonMode.MENU -> {
+                leftActionBtn.setImageResource(R.drawable.ic_toolbar_grid)
+                leftActionBtn.background = null
+                leftActionBtn.setColorFilter(palette.toolbarIcon)
+            }
+
+            LeftButtonMode.CLOSE -> {
+                leftActionBtn.setImageResource(R.drawable.ic_toolbar_close)
+                leftActionBtn.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(palette.keyFnBg)
+                }
+                leftActionBtn.setColorFilter(palette.keyText)
+            }
+
+            LeftButtonMode.DONE_EDIT -> {
+                leftActionBtn.setImageResource(R.drawable.ic_toolbar_check)
+                leftActionBtn.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(palette.chipActiveBg)
+                }
+                leftActionBtn.setColorFilter(palette.chipActiveFg)
+            }
+        }
+    }
+
+    private fun styleMiddleTray() {
+        middleTray.background = if (editMode) {
+            GradientDrawable().apply {
+                cornerRadius = 20f * density
+                setColor(Color.TRANSPARENT)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(palette.keyText, 140))
+            }
+        } else {
+            null
+        }
+    }
+
+    private fun styleMiddleSlots() {
+        for (i in slotViews.indices) {
+            val slot = slotViews[i]
+            val icon = slotIcons[i]
+            if (editMode) {
+                val isDropTarget = i == highlightedDropSlot
+                val isDraggingSrc = i == draggingSlotIndex
+                slot.background = GradientDrawable().apply {
+                    cornerRadius = 16f * density
+                    setColor(if (isDropTarget) palette.chipActiveBg else palette.keyNormalBg)
+                    if (isDropTarget) {
+                        setStroke((1.5f * density).toInt().coerceAtLeast(1), palette.candidateFirstText)
+                    }
+                }
+                slot.alpha = if (isDraggingSrc) 0.35f else 1f
+                icon.setColorFilter(if (isDropTarget) palette.chipActiveFg else palette.keyText)
+            } else {
+                slot.background = null
+                slot.alpha = 1f
+                icon.setColorFilter(palette.toolbarIcon)
+            }
+        }
     }
 
     fun applyPalette(newPalette: MonetPalette) {
@@ -162,13 +376,11 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         preeditBackground.setColor(newPalette.keyboardBg)
         preeditBubbleView.setTextColor(newPalette.candidateText)
         statusTextView.setTextColor(newPalette.toolbarIcon)
-
-        quickMenuBtn.setColorFilter(newPalette.toolbarIcon)
-        clipboardBtn.setColorFilter(newPalette.toolbarIcon)
-        emojiBtn.setColorFilter(newPalette.toolbarIcon)
-        langBtn.setColorFilter(newPalette.toolbarIcon)
-        settingsBtn.setColorFilter(newPalette.toolbarIcon)
         expandBtn.setColorFilter(newPalette.toolbarIcon)
+
+        styleLeftButton()
+        styleMiddleTray()
+        styleMiddleSlots()
 
         voiceBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -181,9 +393,11 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         if (msg.isNullOrEmpty()) {
             statusTextView.visibility = View.GONE
             statusTextView.text = ""
+            middleTray.visibility = View.VISIBLE
         } else {
             statusTextView.visibility = View.VISIBLE
             statusTextView.text = msg
+            middleTray.visibility = View.GONE
         }
     }
 
@@ -236,8 +450,9 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     }
 
     fun updateCandidates(preedit: String, candidates: List<CandidateItem>) {
+        val visibleCandidates = GlyphFilter.filterRenderable(candidates)
         val hasPreedit = preedit.isNotEmpty()
-        val hasCandidates = candidates.isNotEmpty()
+        val hasCandidates = visibleCandidates.isNotEmpty()
 
         if (!hasPreedit && !hasCandidates) {
             dismissPreeditPopup()
@@ -258,9 +473,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         candidateContainer.removeAllViews()
         candidateScroll.scrollTo(0, 0)
 
-        for ((pos, item) in candidates.withIndex()) {
+        for ((pos, item) in visibleCandidates.withIndex()) {
             if (pos > 0) {
-                // Gboard-style crisp vertical divider between candidates
                 val divider = View(context).apply {
                     setBackgroundColor(ColorUtils.setAlphaComponent(palette.toolbarIcon, 78))
                 }

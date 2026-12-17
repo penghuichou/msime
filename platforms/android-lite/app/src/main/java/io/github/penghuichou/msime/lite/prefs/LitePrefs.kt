@@ -163,6 +163,16 @@ class LitePrefs(context: Context) {
         get() = prefs.getInt(KEY_CANDIDATE_FONT_SIZE_SP, 20).coerceIn(15, 26)
         set(value) = prefs.edit().putInt(KEY_CANDIDATE_FONT_SIZE_SP, value.coerceIn(15, 26)).apply()
 
+    /** Ordered list of 5 pinned toolbar tool IDs */
+    var toolbarToolIds: List<String>
+        get() {
+            val raw = prefs.getString(KEY_TOOLBAR_TOOLS, "") ?: ""
+            return raw.split(",").filter { it.isNotBlank() }
+        }
+        set(value) {
+            prefs.edit().putString(KEY_TOOLBAR_TOOLS, value.joinToString(",")).apply()
+        }
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS
         return raw.split("|").filter { it.isNotEmpty() }
@@ -257,6 +267,7 @@ class LitePrefs(context: Context) {
         private const val KEY_KEYBOARD_HEIGHT_PERCENT = "keyboard_height_percent"
         private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
         private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
+        private const val KEY_TOOLBAR_TOOLS = "toolbar_tools"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"
         private const val KEY_CONFIG_VERSION = "config_version"
