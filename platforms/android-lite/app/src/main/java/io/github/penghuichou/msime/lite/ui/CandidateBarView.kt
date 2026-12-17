@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
@@ -14,6 +15,7 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.annotation.DrawableRes
 import androidx.core.graphics.ColorUtils
@@ -45,11 +47,29 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private val density = context.resources.displayMetrics.density
     private var palette = MonetPalette.resolve(context)
 
-    private val preeditView = TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setPadding(dp(12), dp(2), dp(12), 0)
-        maxLines = 1
-        visibility = View.GONE
+    private val preeditBackground = GradientDrawable().apply {
+        val r = 8f * density
+        cornerRadii = floatArrayOf(0f, 0f, r, r, 0f, 0f, 0f, 0f)
+    }
+
+    private val preeditBubbleView = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        setPadding(dp(12), dp(3), dp(12), dp(3))
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.START
+        includeFontPadding = false
+        background = preeditBackground
+    }
+
+    private val preeditPopup = PopupWindow(
+        preeditBubbleView,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        false
+    ).apply {
+        isTouchable = false
+        isClippingEnabled = false
+        elevation = 0f
     }
 
     private val toolbarRow = LinearLayout(context).apply {
@@ -102,9 +122,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        addView(preeditView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        // Gboard-style evenly distributed tool icons + far-right circular mic
+        // Gboard-style evenly distributed tool icons + far-right circular mic (fixed 48dp height = zero vertical jump)
         val iconLP = { LayoutParams(dp(42), dp(38)).apply { marginEnd = dp(4) } }
         toolbarRow.addView(quickMenuBtn, iconLP())
         toolbarRow.addView(clipboardBtn, iconLP())
@@ -114,7 +133,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         toolbarRow.addView(statusTextView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         toolbarRow.addView(View(context), LayoutParams(0, 1, 1f))
         toolbarRow.addView(voiceBtn, LayoutParams(dp(36), dp(36)))
-        addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(46)))
+        addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
 
         // Candidate row
         candidateScroll.addView(
@@ -140,7 +159,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     fun applyPalette(newPalette: MonetPalette) {
         palette = newPalette
         setBackgroundColor(newPalette.keyboardBg)
-        preeditView.setTextColor(newPalette.candidateFirstText)
+        preeditBackground.setColor(newPalette.keyboardBg)
+        preeditBubbleView.setTextColor(newPalette.candidateText)
         statusTextView.setTextColor(newPalette.toolbarIcon)
 
         quickMenuBtn.setColorFilter(newPalette.toolbarIcon)
@@ -174,12 +194,53 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         )
     }
 
+    fun dismissPreeditPopup() {
+        if (preeditPopup.isShowing) {
+            runCatching { preeditPopup.dismiss() }
+        }
+    }
+
+    private fun showPreeditPopup(text: String) {
+        if (text.isEmpty() || windowToken == null || !isAttachedToWindow) {
+            dismissPreeditPopup()
+            return
+        }
+        preeditBubbleView.text = text
+        val maxW = (resources.displayMetrics.widthPixels * 0.85f).toInt().coerceAtLeast(dp(120))
+        preeditBubbleView.maxWidth = maxW
+        preeditBubbleView.measure(
+            MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        )
+        val w = preeditBubbleView.measuredWidth
+        val h = preeditBubbleView.measuredHeight
+        if (w <= 0 || h <= 0) return
+
+        val loc = IntArray(2)
+        getLocationInWindow(loc)
+        val x = loc[0]
+        val y = loc[1] - h
+
+        if (preeditPopup.isShowing) {
+            runCatching { preeditPopup.update(x, y, w, h) }
+        } else {
+            preeditPopup.width = w
+            preeditPopup.height = h
+            runCatching { preeditPopup.showAtLocation(this, Gravity.NO_GRAVITY, x, y) }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        dismissPreeditPopup()
+    }
+
     fun updateCandidates(preedit: String, candidates: List<CandidateItem>) {
         val hasPreedit = preedit.isNotEmpty()
         val hasCandidates = candidates.isNotEmpty()
 
         if (!hasPreedit && !hasCandidates) {
-            preeditView.visibility = View.GONE
+            dismissPreeditPopup()
             candidateRow.visibility = View.GONE
             toolbarRow.visibility = View.VISIBLE
             candidateContainer.removeAllViews()
@@ -189,10 +250,9 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         toolbarRow.visibility = View.GONE
         candidateRow.visibility = View.VISIBLE
         if (hasPreedit) {
-            preeditView.visibility = View.VISIBLE
-            preeditView.text = preedit
+            showPreeditPopup(preedit)
         } else {
-            preeditView.visibility = View.GONE
+            dismissPreeditPopup()
         }
 
         candidateContainer.removeAllViews()

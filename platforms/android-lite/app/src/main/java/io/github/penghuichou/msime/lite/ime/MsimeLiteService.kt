@@ -510,9 +510,15 @@ class MsimeLiteService : InputMethodService() {
         imeContainer?.let { ViewCompat.requestApplyInsets(it) }
     }
 
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        candidateBar?.dismissPreeditPopup()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         setOverlay(ActiveOverlay.NONE)
+        candidateBar?.dismissPreeditPopup()
         if (engineReady) {
             engineExecutor.execute {
                 runCatching { NativeEngine.resetContext() }
@@ -864,6 +870,9 @@ class MsimeLiteService : InputMethodService() {
         expandedDrawer?.visibility = if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) View.VISIBLE else View.GONE
         candidateBar?.setExpanded(activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES)
 
+        if (activeOverlay != ActiveOverlay.NONE && activeOverlay != ActiveOverlay.EXPANDED_CANDIDATES) {
+            candidateBar?.dismissPreeditPopup()
+        }
         when (activeOverlay) {
             ActiveOverlay.EMOJI -> emojiPanel?.refreshRecent()
             ActiveOverlay.CLIPBOARD -> clipboardPanel?.refresh()
