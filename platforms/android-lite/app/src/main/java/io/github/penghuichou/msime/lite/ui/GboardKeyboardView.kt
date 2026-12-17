@@ -51,6 +51,9 @@ class GboardKeyboardView(
 
     var listener: Listener? = null
 
+    /** 密码输入框下关闭按键放大气泡预览以保护隐私 */
+    var suppressPopupPreview: Boolean = false
+
     private val density = context.resources.displayMetrics.density
     private val popupPreview = KeyPopupPreview(context)
     private val handler = Handler(Looper.getMainLooper())
@@ -123,9 +126,12 @@ class GboardKeyboardView(
             return@Runnable
         }
         if (k.spec.action == KeyActionType.SPACE) {
-            longPressTriggered = true
-            feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-            listener?.onSpaceLongPress()
+            // 九宫格右侧紧凑空格键不触发输入法选择器，仅宽空格条触发
+            if (isWideSpacebar(k)) {
+                longPressTriggered = true
+                feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                listener?.onSpaceLongPress()
+            }
             return@Runnable
         }
         if (k.spec.longPressText.isNotEmpty()) {
@@ -134,7 +140,7 @@ class GboardKeyboardView(
             }
             longPressTriggered = true
             feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-            if (prefs.keyPopupEnabled) {
+            if (prefs.keyPopupEnabled && !suppressPopupPreview) {
                 popupPreview.show(this, k.drawRect, k.spec.longPressText)
             }
             listener?.onKeyLongPress(k.spec)
@@ -278,13 +284,20 @@ class GboardKeyboardView(
         }
     }
 
+    private fun isWideSpacebar(key: LaidOutKey): Boolean =
+        key.spec.action == KeyActionType.SPACE && key.drawRect.width() > key.drawRect.height() * 2.0f
+
+    private fun isNumpadGrid(): Boolean =
+        rows.isNotEmpty() && rows.all { it.size <= 4 }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val normalRadius = 7.5f * density
+        val numpadMode = isNumpadGrid()
+        val normalRadius = if (numpadMode) 11f * density else 7.5f * density
 
-        labelPaint.textSize = sp(24.5f)
-        fnLabelPaint.textSize = sp(14.5f)
-        hintPaint.textSize = sp(10.5f)
+        labelPaint.textSize = if (numpadMode) sp(26.5f) else sp(24.5f)
+        fnLabelPaint.textSize = if (numpadMode) sp(16f) else sp(14.5f)
+        hintPaint.textSize = if (numpadMode) sp(10.5f) else sp(10.5f)
 
         for (item in laidOutKeys) {
             val isPressed = item === pressedKey
@@ -304,10 +317,12 @@ class GboardKeyboardView(
 
             if (spec.hint.isNotEmpty()) {
                 hintPaint.color = if (isPressed && swipeDownArmed) palette.candidateFirstText else palette.keyHintText
+                val hintPadRight = if (numpadMode) 8f * density else 4f * density
+                val hintPadTop = if (numpadMode) 13f * density else 11.5f * density
                 canvas.drawText(
                     spec.hint,
-                    item.drawRect.right - 4f * density,
-                    item.drawRect.top + 11.5f * density,
+                    item.drawRect.right - hintPadRight,
+                    item.drawRect.top + hintPadTop,
                     hintPaint
                 )
             }
@@ -334,11 +349,12 @@ class GboardKeyboardView(
                     drawable.draw(canvas)
                 }
             } else if (spec.label.isNotEmpty()) {
-                val isSingleLetter = spec.label.length == 1 && spec.style == KeyVisualStyle.NORMAL
+                val isSingleLetter = spec.label.length == 1 &&
+                    (spec.style == KeyVisualStyle.NORMAL || (numpadMode && spec.style == KeyVisualStyle.FUNCTION))
                 val paint = if (!isSingleLetter) fnLabelPaint else labelPaint
                 paint.color = fgColor
                 val fm = paint.fontMetrics
-                // Slight 1dp downward optical centering for single letters with top-right corner hints (matches Gboard)
+                // 单字符含右上角提示时略微下移以保持视觉居中（对齐 Gboard）
                 val yBias = if (isSingleLetter && spec.hint.isNotEmpty()) 1.2f * density else 0f
                 val baseline = item.drawRect.centerY() - (fm.ascent + fm.descent) / 2f + yBias
                 canvas.drawText(spec.label, item.drawRect.centerX(), baseline, paint)
@@ -362,7 +378,7 @@ class GboardKeyboardView(
         pressedKey = hit
         if (hit != null) {
             feedback.performFeedback(hit.spec.feedbackZone)
-            if (prefs.keyPopupEnabled &&
+            if (prefs.keyPopupEnabled && !suppressPopupPreview && !isNumpadGrid() &&
                 (hit.spec.action == KeyActionType.CHAR || hit.spec.action == KeyActionType.LITERAL)
             ) {
                 popupPreview.show(this, hit.drawRect, hit.spec.label)
@@ -430,7 +446,7 @@ class GboardKeyboardView(
                 lastTouchY = y
                 val k = pressedKey ?: return true
 
-                if (k.spec.action == KeyActionType.SPACE) {
+                if (isWideSpacebar(k)) {
                     val totalDx = x - downX
                     if (!spaceSliding && abs(totalDx) > spaceStepPx) {
                         spaceSliding = true
@@ -474,14 +490,14 @@ class GboardKeyboardView(
                         swipeDownArmed = true
                         handler.removeCallbacks(longPressRunnable)
                         feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
-                        if (prefs.keyPopupEnabled) {
+                        if (prefs.keyPopupEnabled && !suppressPopupPreview) {
                             popupPreview.show(this, k.drawRect, k.spec.longPressText)
                         }
                         invalidate()
                         return true
                     } else if (swipeDownArmed && dy < swipeDownCancelPx) {
                         swipeDownArmed = false
-                        if (prefs.keyPopupEnabled && k.spec.action == KeyActionType.CHAR) {
+                        if (prefs.keyPopupEnabled && !suppressPopupPreview && k.spec.action == KeyActionType.CHAR) {
                             popupPreview.show(this, k.drawRect, k.spec.label)
                         }
                         invalidate()
@@ -506,7 +522,7 @@ class GboardKeyboardView(
                         downTimeMs = SystemClock.uptimeMillis()
                         handler.removeCallbacks(longPressRunnable)
                         handler.postDelayed(longPressRunnable, prefs.longPressDelayMs.toLong())
-                        if (prefs.keyPopupEnabled) {
+                        if (prefs.keyPopupEnabled && !suppressPopupPreview && !isNumpadGrid()) {
                             popupPreview.show(this, movedHit.drawRect, movedHit.spec.label)
                         }
                         invalidate()

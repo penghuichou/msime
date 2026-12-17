@@ -170,6 +170,12 @@ class QuickMenuPanelView(
             ToolbarTool.DIRECT_HELPCODE -> if (prefs.helpcodeEnabled && prefs.directHelpcode) " · 开" else " · 关"
             ToolbarTool.COMMA_NARROW -> if (prefs.helpcodeEnabled && prefs.directHelpcode && prefs.commaNarrowing) " · 开" else " · 关"
             ToolbarTool.LANG_TOGGLE -> if (englishMode) " · En" else " · 中"
+            ToolbarTool.INPUT_SCHEME -> when {
+                englishMode -> " · En"
+                prefs.scheme == LitePrefs.SCHEME_QUANPIN -> " · 全拼"
+                prefs.shuangpinProfile == LitePrefs.PROFILE_ZIRANMA -> " · 自然码"
+                else -> " · 小鹤"
+            }
             ToolbarTool.ONE_HANDED -> when (prefs.oneHandedMode) {
                 LitePrefs.ONE_HANDED_LEFT -> " · 左手"
                 LitePrefs.ONE_HANDED_RIGHT -> " · 右手"

@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -160,6 +161,8 @@ class MsimeLiteService : InputMethodService() {
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
     private var passwordField = false
     private var asciiPreferred = false
+    private var numericField = false
+    private var dateTimeField = false
     private var lastNavInsetBottom = 0
     private var lastNavInsetLeft = 0
     private var lastNavInsetRight = 0
@@ -331,8 +334,10 @@ class MsimeLiteService : InputMethodService() {
                 override fun onKeyLongPress(key: KeySpec) = handleKeyLongPress(key)
                 override fun onSpaceCursorMove(deltaSteps: Int) = handleSpaceCursorMove(deltaSteps)
                 override fun onSpaceLongPress() {
+                    // 对齐 Gboard：长按空格直接弹出 Android 系统原生「更改键盘」选择器
                     commitPendingBeforeAction()
-                    setOverlay(ActiveOverlay.SCHEME_SWITCHER)
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showInputMethodPicker()
                 }
 
                 override fun onBackspaceSwipeLeft() = handleBackspaceSwipeLeft()
@@ -739,6 +744,15 @@ class MsimeLiteService : InputMethodService() {
                 setOverlay(ActiveOverlay.NONE)
             }
 
+            ToolbarTool.INPUT_SCHEME -> {
+                if (activeOverlay == ActiveOverlay.SCHEME_SWITCHER) {
+                    setOverlay(ActiveOverlay.NONE)
+                } else {
+                    commitPendingBeforeAction()
+                    setOverlay(ActiveOverlay.SCHEME_SWITCHER)
+                }
+            }
+
             ToolbarTool.LANG_TOGGLE -> {
                 toggleEnglishMode()
             }
@@ -1101,6 +1115,41 @@ class MsimeLiteService : InputMethodService() {
         WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightNavigationBars = !palette.isDark
     }
 
+    private fun isEnglishSubtype(subtype: InputMethodSubtype?): Boolean {
+        if (subtype == null) return false
+        val extra = subtype.extraValue.orEmpty()
+        if (extra.contains("mode=en")) return true
+        val locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            subtype.languageTag.ifEmpty {
+                @Suppress("DEPRECATION")
+                subtype.locale
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            subtype.locale
+        }
+        return locale.startsWith("en", ignoreCase = true)
+    }
+
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        val wantEn = isEnglishSubtype(newSubtype)
+        lastAlphaLayer = if (wantEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
+        if (!numericField) {
+            currentLayer = lastAlphaLayer
+            shiftState = ShiftState.OFF
+            setOverlay(ActiveOverlay.NONE)
+            if (engineReady) {
+                runEngine {
+                    NativeEngine.resetContext()
+                    NativeEngine.setDedicatedEnglish(wantEn)
+                }
+            }
+            maybeAutoCapitalizeEnglish()
+            refreshKeyboardRows()
+        }
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applyLatestPalette()
@@ -1114,18 +1163,25 @@ class MsimeLiteService : InputMethodService() {
         val inputType = info?.inputType ?: 0
         val variation = inputType and InputType.TYPE_MASK_VARIATION
         val cls = inputType and InputType.TYPE_MASK_CLASS
-        passwordField = cls == InputType.TYPE_CLASS_TEXT && (
+        val isNumberClass = cls == InputType.TYPE_CLASS_NUMBER
+        val isPhoneClass = cls == InputType.TYPE_CLASS_PHONE
+        val isDateTimeClass = cls == InputType.TYPE_CLASS_DATETIME
+        numericField = isNumberClass || isPhoneClass || isDateTimeClass
+        dateTimeField = isDateTimeClass
+
+        passwordField = (cls == InputType.TYPE_CLASS_TEXT && (
             variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-            )
-        asciiPreferred = passwordField || (
+            )) || (isNumberClass && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        asciiPreferred = passwordField || numericField || (
             cls == InputType.TYPE_CLASS_TEXT && (
                 variation == InputType.TYPE_TEXT_VARIATION_URI ||
                     variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                     variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
                 )
             )
+        keyboardView?.suppressPopupPreview = passwordField
 
         val imeOpts = info?.imeOptions ?: 0
         val noEnterAction = (imeOpts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -1137,8 +1193,15 @@ class MsimeLiteService : InputMethodService() {
         } else {
             rawAction
         }
-        currentLayer = if (asciiPreferred) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
-        lastAlphaLayer = currentLayer
+
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        val subtypeEn = isEnglishSubtype(imm?.currentInputMethodSubtype)
+        lastAlphaLayer = if (asciiPreferred || subtypeEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
+        currentLayer = when {
+            isPhoneClass -> KeyboardLayer.PHONE_PAD
+            isNumberClass || isDateTimeClass -> KeyboardLayer.NUMPAD
+            else -> lastAlphaLayer
+        }
         shiftState = ShiftState.OFF
         lastIdleSpaceTimeMs = 0L
         hadComposingInEditor = false
@@ -1387,6 +1450,12 @@ class MsimeLiteService : InputMethodService() {
                 refreshKeyboardRows()
             }
 
+            KeyActionType.LAYER_NUMPAD -> {
+                setOverlay(ActiveOverlay.NONE)
+                currentLayer = KeyboardLayer.NUMPAD
+                refreshKeyboardRows()
+            }
+
             KeyActionType.LAYER_ALPHA -> {
                 currentLayer = lastAlphaLayer
                 refreshKeyboardRows()
@@ -1420,13 +1489,14 @@ class MsimeLiteService : InputMethodService() {
             }
 
             KeyActionType.LITERAL -> {
-                val text = key.longPressText.ifEmpty { key.label }
+                val text = key.label.ifEmpty { key.longPressText }
+                val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD
                 commitPendingAndThen {
                     commitTextSmart(
                         rawText = text,
-                        allowAutoSpace = true,
-                        allowPairedAutoClose = true,
-                        allowEnPunctSpace = true,
+                        allowAutoSpace = !isPadLayer || (!numericField && !passwordField),
+                        allowPairedAutoClose = !isPadLayer,
+                        allowEnPunctSpace = !isPadLayer,
                     )
                     if (prefs.autoSwitchAfterApostrophe &&
                         (currentLayer == KeyboardLayer.SYMBOLS_1 || currentLayer == KeyboardLayer.SYMBOLS_2) &&
@@ -1450,6 +1520,10 @@ class MsimeLiteService : InputMethodService() {
             return
         }
         val ic = currentInputConnection ?: return
+        if (currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD || numericField) {
+            ic.commitText(" ", 1)
+            return
+        }
         val now = SystemClock.uptimeMillis()
         if (prefs.doubleSpacePeriod && !passwordField && !asciiPreferred && (now - lastIdleSpaceTimeMs <= DOUBLE_SPACE_PERIOD_MS)) {
             val before2 = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
@@ -1492,12 +1566,13 @@ class MsimeLiteService : InputMethodService() {
         }
         val text = key.longPressText
         if (text.isNotEmpty()) {
+            val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD
             commitPendingAndThen {
                 commitTextSmart(
                     rawText = text,
-                    allowAutoSpace = true,
-                    allowPairedAutoClose = true,
-                    allowEnPunctSpace = true,
+                    allowAutoSpace = !isPadLayer || (!numericField && !passwordField),
+                    allowPairedAutoClose = !isPadLayer,
+                    allowEnPunctSpace = !isPadLayer,
                 )
                 if (text == "!" || text == "?") {
                     maybeAutoCapitalizeEnglish()
@@ -1626,10 +1701,10 @@ class MsimeLiteService : InputMethodService() {
         when (activeOverlay) {
             ActiveOverlay.EMOJI -> emojiPanel?.refreshRecent()
             ActiveOverlay.CLIPBOARD -> clipboardPanel?.refresh()
-            ActiveOverlay.QUICK_MENU -> quickMenuPanel?.refresh(pinnedTools, isEditMode = false, isEnglishMode = currentLayer == KeyboardLayer.ALPHA_EN)
-            ActiveOverlay.QUICK_MENU_EDIT -> quickMenuPanel?.refresh(pinnedTools, isEditMode = true, isEnglishMode = currentLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.QUICK_MENU -> quickMenuPanel?.refresh(pinnedTools, isEditMode = false, isEnglishMode = lastAlphaLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.QUICK_MENU_EDIT -> quickMenuPanel?.refresh(pinnedTools, isEditMode = true, isEnglishMode = lastAlphaLayer == KeyboardLayer.ALPHA_EN)
             ActiveOverlay.TEXT_EDIT -> textEditingPanel?.resetState()
-            ActiveOverlay.SCHEME_SWITCHER -> schemeSwitcherPanel?.refresh(currentLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.SCHEME_SWITCHER -> schemeSwitcherPanel?.refresh(lastAlphaLayer == KeyboardLayer.ALPHA_EN)
             ActiveOverlay.RESIZE -> resizeOverlay?.refreshInfo()
             ActiveOverlay.EXPANDED_CANDIDATES -> expandedCandidatesPanel?.updateData(currentState.preedit, currentState.candidates, resetFilter = true)
             ActiveOverlay.NONE -> {}
@@ -1665,6 +1740,9 @@ class MsimeLiteService : InputMethodService() {
                 enterIconRes = enterIconRes,
                 enterLabel = enterLabel,
                 commaNarrowingHint = showCommaNarrowHint,
+                isEnglishContext = lastAlphaLayer == KeyboardLayer.ALPHA_EN,
+                numericFieldOnly = numericField,
+                isDateTimeField = dateTimeField,
             )
         )
     }

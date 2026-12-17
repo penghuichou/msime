@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
+    <!-- 方案 C：深森林青 Material You 渐变背景 -->
     <gradient
         android:angle="135"
-        android:endColor="#1B5E4A"
-        android:startColor="#2E8B6E"
+        android:endColor="#196251"
+        android:startColor="#26846D"
         android:type="linear" />
 </shape>

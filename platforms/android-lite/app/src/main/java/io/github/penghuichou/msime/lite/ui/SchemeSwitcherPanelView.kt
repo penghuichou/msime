@@ -39,7 +39,7 @@ class SchemeSwitcherPanelView(
     private var englishMode = false
 
     private val titleView = TextView(context).apply {
-        text = "切换输入方案与输入法"
+        text = "切换输入方案"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }

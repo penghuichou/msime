@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MSIME Lite</string>
-    <string name="subtype_zh_cn">中文（全拼 / 小鹤双拼）</string>
+    <string name="subtype_zh_cn">中文（拼音 / 双拼）</string>
+    <string name="subtype_en_us">English</string>
 </resources>

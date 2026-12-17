@@ -1,45 +1,72 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Keyboard outer body centered at (54, 54) -->
+    <!-- 键帽底部柔和投影 -->
     <path
-        android:fillColor="#F4FBF8"
-        android:pathData="M28,36 C28,32.69 30.69,30 34,30 L74,30 C77.31,30 80,32.69 80,36 L80,72 C80,75.31 77.31,78 74,78 L34,78 C30.69,78 28,75.31 28,72 Z" />
+        android:fillColor="#2A092A22"
+        android:pathData="M39,32 L69,32 C74.52,32 79,36.48 79,42 L79,72.5 C79,78.02 74.52,82.5 69,82.5 L39,82.5 C33.48,82.5 29,78.02 29,72.5 L29,42 C29,36.48 33.48,32 39,32 Z" />
 
-    <!-- Row 1: 4 symmetric keycaps (x: 33..75) -->
-    <path
-        android:fillColor="#1F6F58"
-        android:pathData="M35,37 L40,37 C41.1,37 42,37.9 42,39 L42,44 C42,45.1 41.1,46 40,46 L35,46 C33.9,46 33,45.1 33,44 L33,39 C33,37.9 33.9,37 35,37 Z" />
-    <path
-        android:fillColor="#1F6F58"
-        android:pathData="M46,37 L51,37 C52.1,37 53,37.9 53,39 L53,44 C53,45.1 52.1,46 51,46 L46,46 C44.9,46 44,45.1 44,44 L44,39 C44,37.9 44.9,37 46,37 Z" />
-    <path
-        android:fillColor="#1F6F58"
-        android:pathData="M57,37 L62,37 C63.1,37 64,37.9 64,39 L64,44 C64,45.1 63.1,46 62,46 L57,46 C55.9,46 55,45.1 55,44 L55,39 C55,37.9 55.9,37 57,37 Z" />
-    <path
-        android:fillColor="#1F6F58"
-        android:pathData="M68,37 L73,37 C74.1,37 75,37.9 75,39 L75,44 C75,45.1 74.1,46 73,46 L68,46 C66.9,46 66,45.1 66,44 L66,39 C66,37.9 66.9,37 68,37 Z" />
+    <!-- 立体机械键帽外沿裙边（柔和冷灰渐变） -->
+    <path android:pathData="M39,29 L69,29 C74.52,29 79,33.48 79,39 L79,69 C79,74.52 74.52,79 69,79 L39,79 C33.48,79 29,74.52 29,69 L29,39 C29,33.48 33.48,29 39,29 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="79"
+                android:startX="54"
+                android:startY="29"
+                android:type="linear">
+                <item
+                    android:color="#E8EEED"
+                    android:offset="0.0" />
+                <item
+                    android:color="#D5DEDE"
+                    android:offset="0.65" />
+                <item
+                    android:color="#B8C4C5"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- Row 2: 3 centered staggered keycaps (x: 35..73) -->
-    <path
-        android:fillColor="#2D8A6E"
-        android:pathData="M37,50 L44,50 C45.1,50 46,50.9 46,52 L46,57 C46,58.1 45.1,59 44,59 L37,59 C35.9,59 35,58.1 35,57 L35,52 C35,50.9 35.9,50 37,50 Z" />
-    <path
-        android:fillColor="#2D8A6E"
-        android:pathData="M50.5,50 L57.5,50 C58.6,50 59.5,50.9 59.5,52 L59.5,57 C59.5,58.1 58.6,59 57.5,59 L50.5,59 C49.4,59 48.5,58.1 48.5,57 L48.5,52 C48.5,50.9 49.4,50 50.5,50 Z" />
-    <path
-        android:fillColor="#2D8A6E"
-        android:pathData="M64,50 L71,50 C72.1,50 73,50.9 73,52 L73,57 C73,58.1 72.1,59 71,59 L64,59 C62.9,59 62,58.1 62,57 L62,52 C62,50.9 62.9,50 64,50 Z" />
+    <!-- 哑光白键帽顶面（微上移形成真实键帽斜坡立体感） -->
+    <path android:pathData="M41,31.5 L67,31.5 C71.14,31.5 74.5,34.86 74.5,39 L74.5,65 C74.5,69.14 71.14,72.5 67,72.5 L41,72.5 C36.86,72.5 33.5,69.14 33.5,65 L33.5,39 C33.5,34.86 36.86,31.5 41,31.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="72.5"
+                android:startX="54"
+                android:startY="31.5"
+                android:type="linear">
+                <item
+                    android:color="#FFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#F4F8F7"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- Row 3: Spacebar pill + Accent Enter dot (x: 33..75) -->
+    <!-- 极简几何小写 m -->
     <path
-        android:fillColor="#1F6F58"
-        android:pathData="M37,63 L59,63 C61.2,63 63,64.8 63,67 C63,69.2 61.2,71 59,71 L37,71 C34.8,71 33,69.2 33,67 C33,64.8 34.8,63 37,63 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M40.1,45.5 L40.1,58.5 M40.1,49.5 C40.1,46.4 42.2,45.0 44.6,45.0 C46.9,45.0 48.6,46.6 48.6,49.5 L48.6,58.5 M48.6,49.5 C48.6,46.4 50.7,45.0 53.1,45.0 C55.4,45.0 57.1,46.6 57.1,49.5 L57.1,58.5"
+        android:strokeWidth="3.1"
+        android:strokeColor="#2B3438"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- 薄荷绿输入光标 I -->
     <path
-        android:fillColor="#4FC396"
-        android:pathData="M71,63 A4,4 0 1,0 71,71 A4,4 0 1,0 71,63 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M65.1,41.5 L65.1,62.5 M62.1,41.5 L68.1,41.5 M62.1,62.5 L68.1,62.5"
+        android:strokeWidth="2.6"
+        android:strokeColor="#24D18B"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>
