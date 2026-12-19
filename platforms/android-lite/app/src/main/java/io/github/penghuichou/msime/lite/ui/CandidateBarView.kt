@@ -1,6 +1,7 @@
 package io.github.penghuichou.msime.lite.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -24,6 +25,7 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import io.github.penghuichou.msime.lite.R
 import io.github.penghuichou.msime.lite.engine.CandidateItem
+import io.github.penghuichou.msime.lite.prefs.ClipboardEntry
 import io.github.penghuichou.msime.lite.theme.MonetPalette
 import kotlin.math.hypot
 
@@ -52,6 +54,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         fun onDragMove(rawX: Float, rawY: Float)
         fun onDragEnd(rawX: Float, rawY: Float, cancelled: Boolean)
         fun onVoiceClick()
+        fun onClipboardSuggestionClick(entry: ClipboardEntry)
+        fun onClipboardSuggestionDismiss(entry: ClipboardEntry)
     }
 
     var listener: Listener? = null
@@ -102,6 +106,46 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         gravity = Gravity.CENTER_VERTICAL
     }
 
+    private val clipboardPillIcon = ImageView(context).apply {
+        setImageResource(R.drawable.ic_toolbar_clipboard)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+    }
+
+    private val clipboardPillThumb = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        clipToOutline = true
+        visibility = View.GONE
+    }
+
+    private val clipboardPillText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        includeFontPadding = false
+    }
+
+    private val clipboardPill = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), 0, dp(14), 0)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener {
+            activeClipboardSuggestion?.let { listener?.onClipboardSuggestionClick(it) }
+        }
+        setOnLongClickListener {
+            val cur = activeClipboardSuggestion ?: return@setOnLongClickListener false
+            listener?.onClipboardSuggestionDismiss(cur)
+            true
+        }
+    }
+
+    private val clipboardPillContainer = FrameLayout(context).apply {
+        setPadding(dp(6), 0, dp(6), 0)
+        visibility = View.GONE
+    }
+
     private val statusTextView = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         gravity = Gravity.CENTER
@@ -149,6 +193,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private var draggingSlotIndex = -1
     private var expanded = false
     private var candidateFontSizeSp = 20f
+    private var activeClipboardSuggestion: ClipboardEntry? = null
+    private var statusMessageText: String? = null
 
     fun setCandidateFontSizeSp(sp: Int) {
         candidateFontSizeSp = sp.coerceIn(15, 26).toFloat()
@@ -157,8 +203,30 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
 
+        clipboardPill.addView(
+            clipboardPillIcon,
+            LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+        )
+        clipboardPill.addView(
+            clipboardPillThumb,
+            LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(6) }
+        )
+        clipboardPill.addView(
+            clipboardPillText,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        )
+        clipboardPillContainer.addView(
+            clipboardPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(34),
+                Gravity.CENTER
+            )
+        )
+
         toolbarRow.addView(leftActionBtn, LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
         toolbarRow.addView(middleTray, LayoutParams(0, dp(38), 1f))
+        toolbarRow.addView(clipboardPillContainer, LayoutParams(0, dp(40), 1f))
         toolbarRow.addView(statusTextView, LayoutParams(0, dp(38), 1f))
         toolbarRow.addView(voiceBtn, LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
         addView(toolbarRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
@@ -189,6 +257,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         draggingSlotIndex = -1
         styleLeftButton()
         rebuildToolbarSlots()
+        syncToolbarMiddleVisibility()
     }
 
     fun setHighlightedDropSlot(slotIndex: Int) {
@@ -386,6 +455,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         styleLeftButton()
         styleMiddleTray()
         styleMiddleSlots()
+        styleClipboardPill()
 
         voiceBtn.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -394,16 +464,67 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         voiceBtn.setColorFilter(newPalette.keyText)
     }
 
-    fun setStatusMessage(msg: String?) {
-        if (msg.isNullOrEmpty()) {
-            statusTextView.visibility = View.GONE
-            statusTextView.text = ""
-            middleTray.visibility = View.VISIBLE
-        } else {
-            statusTextView.visibility = View.VISIBLE
-            statusTextView.text = msg
-            middleTray.visibility = View.GONE
+    private fun styleClipboardPill() {
+        clipboardPill.background = GradientDrawable().apply {
+            cornerRadius = 17f * density
+            setColor(palette.keyNormalBg)
+            setStroke(
+                dp(1).coerceAtLeast(1),
+                ColorUtils.setAlphaComponent(palette.toolbarIcon, 42)
+            )
         }
+        clipboardPillThumb.background = GradientDrawable().apply {
+            cornerRadius = 6f * density
+            setColor(palette.keyFnBg)
+        }
+        clipboardPillIcon.setColorFilter(palette.keyText)
+        clipboardPillText.setTextColor(palette.keyText)
+    }
+
+    fun setClipboardSuggestion(entry: ClipboardEntry?, thumbnail: Bitmap?) {
+        activeClipboardSuggestion = entry
+        if (entry != null) {
+            if (entry.isImage) {
+                if (thumbnail != null) {
+                    clipboardPillThumb.setImageBitmap(thumbnail)
+                    clipboardPillThumb.visibility = View.VISIBLE
+                } else {
+                    clipboardPillThumb.setImageDrawable(null)
+                    clipboardPillThumb.visibility = View.GONE
+                }
+                clipboardPillText.text = "粘贴图片"
+            } else {
+                clipboardPillThumb.setImageDrawable(null)
+                clipboardPillThumb.visibility = View.GONE
+                clipboardPillText.text = if (entry.sensitive) {
+                    "••••••"
+                } else {
+                    entry.text.replace(Regex("\\s+"), " ").trim()
+                }
+            }
+        } else {
+            clipboardPillThumb.setImageDrawable(null)
+            clipboardPillThumb.visibility = View.GONE
+        }
+        syncToolbarMiddleVisibility()
+    }
+
+    private fun syncToolbarMiddleVisibility() {
+        val hasStatus = !statusMessageText.isNullOrEmpty()
+        val showPill = !hasStatus &&
+            activeClipboardSuggestion != null &&
+            !editMode &&
+            leftButtonMode == LeftButtonMode.MENU
+
+        statusTextView.visibility = if (hasStatus) View.VISIBLE else View.GONE
+        clipboardPillContainer.visibility = if (showPill) View.VISIBLE else View.GONE
+        middleTray.visibility = if (!hasStatus && !showPill) View.VISIBLE else View.GONE
+    }
+
+    fun setStatusMessage(msg: String?) {
+        statusMessageText = msg
+        statusTextView.text = msg.orEmpty()
+        syncToolbarMiddleVisibility()
     }
 
     fun setExpanded(isExpanded: Boolean) {

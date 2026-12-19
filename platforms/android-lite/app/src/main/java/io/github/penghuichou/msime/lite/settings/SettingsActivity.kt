@@ -685,6 +685,31 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(group)
         })
 
+        addSectionHeader("剪贴板")
+        contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("工具栏显示近期复制内容", "复制文本或图片后，在顶部工具栏显示一键粘贴胶囊（长按胶囊可关闭）", prefs.clipboardSuggestionEnabled) {
+                prefs.clipboardSuggestionEnabled = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("剪贴板保存与粘贴图片", "自动缓存最近复制的图片并在工具栏胶囊与剪贴板面板支持一键发图", prefs.clipboardImageEnabled) {
+                prefs.clipboardImageEnabled = it
+            })
+            box.addView(buildHairlineDivider())
+            val maxOptions = intArrayOf(10, 24, 50, 100)
+            val maxLabels = arrayOf("10", "24", "50", "100")
+            val maxIdx = maxOptions.indexOf(prefs.clipboardMaxItems).let { if (it >= 0) it else 1 }
+            box.addView(buildChoiceRow("剪贴板最多保留条数（条）", maxLabels, maxIdx) { idx ->
+                prefs.clipboardMaxItems = maxOptions[idx]
+            })
+            box.addView(buildHairlineDivider())
+            val ttlOptions = intArrayOf(60, 1440, 10080, 0)
+            val ttlLabels = arrayOf("1小时", "1天", "7天", "永久")
+            val ttlIdx = ttlOptions.indexOf(prefs.clipboardRetentionMinutes).let { if (it >= 0) it else 1 }
+            box.addView(buildChoiceRow("剪贴板记录有效期（过期自动清理）", ttlLabels, ttlIdx) { idx ->
+                prefs.clipboardRetentionMinutes = ttlOptions[idx]
+            })
+        })
+
         addSectionHeader("快捷键")
         contentColumn.addView(buildSectionCard { box ->
             box.addView(buildSwitchRow("双击空格键插入句号", "非组字态连按两次空格自动插入句号", prefs.doubleSpacePeriod) {
@@ -884,7 +909,15 @@ class SettingsActivity : AppCompatActivity() {
             orientation = RadioGroup.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val rbs = options.map { createRadio(it).apply { maxLines = 1 } }
+        val rbs = options.map {
+            createRadio(it).apply {
+                maxLines = 1
+                if (options.size >= 4) {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(2), dp(9), dp(2), dp(9))
+                }
+            }
+        }
         rbs.forEach { rb ->
             group.addView(rb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }

@@ -1,5 +1,6 @@
 package io.github.penghuichou.msime.lite.ime
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,8 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
 import android.widget.FrameLayout
@@ -28,6 +32,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -39,6 +44,7 @@ import io.github.penghuichou.msime.lite.engine.EngineResponse
 import io.github.penghuichou.msime.lite.engine.EngineState
 import io.github.penghuichou.msime.lite.engine.NativeEngine
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
+import io.github.penghuichou.msime.lite.prefs.ClipboardEntry
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.settings.SettingsActivity
 import io.github.penghuichou.msime.lite.theme.MonetPalette
@@ -61,6 +67,10 @@ import io.github.penghuichou.msime.lite.ui.ShiftState
 import io.github.penghuichou.msime.lite.ui.TextEditingPanelView
 import io.github.penghuichou.msime.lite.ui.ToolbarTool
 import io.github.penghuichou.msime.lite.voice.VoiceInputLauncher
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
@@ -87,6 +97,8 @@ class MsimeLiteService : InputMethodService() {
     companion object {
         private const val DOUBLE_TAP_SHIFT_MS = 400L
         private const val DOUBLE_SPACE_PERIOD_MS = 450L
+        private const val CLIP_SUGGESTION_MAX_AGE_MS = 15L * 60_000L
+        private const val MAX_CLIPBOARD_IMAGE_BYTES = 12 * 1024 * 1024
 
         private val PAIRED_ZH = mapOf(
             "“" to "”",
@@ -145,7 +157,10 @@ class MsimeLiteService : InputMethodService() {
     private var lastHighlightedDropSlot: Int = -1
 
     private val engineExecutor = Executors.newSingleThreadExecutor()
+    private val clipboardExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var activeClipboardSuggestion: ClipboardEntry? = null
+    private var cachedClipThumbBitmap: Bitmap? = null
 
     @Volatile
     private var engineReady = false
@@ -177,7 +192,7 @@ class MsimeLiteService : InputMethodService() {
     private var lastNavInsetRight = 0
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        captureCurrentClipboard()
+        captureCurrentClipboard(showSuggestionIfFresh = true)
     }
 
     override fun onCreate() {
@@ -201,21 +216,180 @@ class MsimeLiteService : InputMethodService() {
         feedback.release()
         cachedBgBitmap?.recycle()
         cachedBgBitmap = null
+        cachedClipThumbBitmap?.recycle()
+        cachedClipThumbBitmap = null
+        clipboardExecutor.shutdown()
         engineExecutor.execute {
             runCatching { NativeEngine.shutdown() }
         }
         engineExecutor.shutdown()
     }
 
-    private fun captureCurrentClipboard() {
+    private fun resolveClipboardImageMime(desc: ClipDescription, uri: Uri): String? {
+        val resolverType = runCatching { contentResolver.getType(uri) }.getOrNull()
+        if (!resolverType.isNullOrBlank() && resolverType.startsWith("image/", ignoreCase = true) && resolverType != "image/*") {
+            return resolverType.lowercase()
+        }
+        for (i in 0 until desc.mimeTypeCount) {
+            val mime = desc.getMimeType(i)
+            if (mime.startsWith("image/", ignoreCase = true) && mime != "image/*") {
+                return mime.lowercase()
+            }
+        }
+        if (desc.hasMimeType("image/*") || resolverType?.startsWith("image/", ignoreCase = true) == true) {
+            return "image/png"
+        }
+        return null
+    }
+
+    private fun normalizeImageExtensionAndMime(rawMime: String): Pair<String, String> = when {
+        rawMime.contains("jpeg") || rawMime.contains("jpg") -> "jpg" to "image/jpeg"
+        rawMime.contains("webp") -> "webp" to "image/webp"
+        rawMime.contains("gif") -> "gif" to "image/gif"
+        else -> "png" to "image/png"
+    }
+
+    private fun decodeSmallThumbnail(file: File, maxPx: Int = 96): Bitmap? = runCatching {
+        if (!file.isFile) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+        var sample = 1
+        while (maxDim / (sample * 2) >= maxPx) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+    }.getOrNull()
+
+    private fun shouldShowClipboardSuggestion(entry: ClipboardEntry): Boolean {
+        if (!prefs.clipboardSuggestionEnabled) return false
+        if (entry.isImage && (!prefs.clipboardImageEnabled || passwordField || numericField)) return false
+        if (currentState.composing || activeOverlay != ActiveOverlay.NONE) return false
+        val key = entry.suggestionKey()
+        if (key == prefs.lastConsumedClipKey) return false
+        val ageMs = System.currentTimeMillis() - entry.timestampMs
+        return ageMs in -60_000L..CLIP_SUGGESTION_MAX_AGE_MS
+    }
+
+    private fun dismissClipboardSuggestion(consume: Boolean) {
+        val current = activeClipboardSuggestion
+        if (consume && current != null) {
+            prefs.lastConsumedClipKey = current.suggestionKey()
+        }
+        activeClipboardSuggestion = null
+        candidateBar?.setClipboardSuggestion(null, null)
+    }
+
+    private fun captureCurrentClipboard(showSuggestionIfFresh: Boolean = true) {
         runCatching {
             val clip = clipboardManager?.primaryClip ?: return
-            if (clip.itemCount > 0) {
-                val text = clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
-                if (text.isNotBlank()) {
-                    prefs.recordClipboardItem(text)
+            if (clip.itemCount <= 0) return
+            val desc = clip.description
+            val item = clip.getItemAt(0)
+            val timestampMs = desc.timestamp.let { if (it > 0L) it else System.currentTimeMillis() }
+            val sensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                (desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true)
+
+            val uri = item.uri
+            val imageMime = if (uri != null) resolveClipboardImageMime(desc, uri) else null
+            if (uri != null && imageMime != null) {
+                if (!prefs.clipboardImageEnabled) return
+                val (ext, normalizedMime) = normalizeImageExtensionAndMime(imageMime)
+                clipboardExecutor.execute {
+                    val saved = runCatching {
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > MAX_CLIPBOARD_IMAGE_BYTES) return@use null
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        } ?: return@runCatching null
+                        if (bytes.isEmpty()) return@runCatching null
+                        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                        val hash = digest.joinToString("") { "%02x".format(it) }.take(16)
+                        val dir = LitePrefs.clipboardImagesDir(this)
+                        val file = File(dir, "clip_$hash.$ext")
+                        if (!file.isFile) {
+                            FileOutputStream(file).use { it.write(bytes) }
+                        }
+                        val entry = prefs.recordClipboardImage(
+                            contentHash = hash,
+                            imageFileName = file.name,
+                            mimeType = normalizedMime,
+                            timestampMs = timestampMs,
+                            sensitive = sensitive,
+                        )
+                        val thumb = decodeSmallThumbnail(file, 96)
+                        entry to thumb
+                    }.getOrNull() ?: return@execute
+
+                    mainHandler.post {
+                        val (entry, thumb) = saved
+                        if (activeOverlay == ActiveOverlay.CLIPBOARD) {
+                            clipboardPanel?.refresh()
+                        }
+                        if (showSuggestionIfFresh && shouldShowClipboardSuggestion(entry)) {
+                            cachedClipThumbBitmap?.recycle()
+                            cachedClipThumbBitmap = thumb
+                            activeClipboardSuggestion = entry
+                            candidateBar?.setClipboardSuggestion(entry, thumb)
+                        } else {
+                            thumb?.recycle()
+                        }
+                    }
+                }
+                return
+            }
+
+            val text = item.coerceToText(this)?.toString().orEmpty()
+            if (text.isNotBlank()) {
+                val entry = prefs.recordClipboardText(text, timestampMs, sensitive) ?: return
+                if (activeOverlay == ActiveOverlay.CLIPBOARD) {
+                    clipboardPanel?.refresh()
+                }
+                if (showSuggestionIfFresh && shouldShowClipboardSuggestion(entry)) {
+                    activeClipboardSuggestion = entry
+                    candidateBar?.setClipboardSuggestion(entry, null)
                 }
             }
+        }
+    }
+
+    private fun pasteClipboardImage(entry: ClipboardEntry) {
+        val ic = currentInputConnection ?: return
+        val file = File(LitePrefs.clipboardImagesDir(this), entry.imageFileName)
+        if (!file.isFile) {
+            Toast.makeText(this, "图片已过期或不存在", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull()
+        if (uri == null) {
+            Toast.makeText(this, "无法读取剪贴板图片", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mime = entry.mimeType.ifBlank { "image/png" }
+        val contentInfo = InputContentInfo(
+            uri,
+            ClipDescription("Clipboard Image", arrayOf(mime)),
+            null
+        )
+        val accepted = runCatching {
+            ic.commitContent(contentInfo, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+        }.getOrDefault(false)
+        if (!accepted) {
+            Toast.makeText(this, "当前输入框不支持直接粘贴图片", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -329,9 +503,27 @@ class MsimeLiteService : InputMethodService() {
 
                 override fun onVoiceClick() {
                     feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    dismissClipboardSuggestion(consume = false)
                     setOverlay(ActiveOverlay.NONE)
                     commitPendingBeforeAction()
                     VoiceInputLauncher.launch(this@MsimeLiteService)
+                }
+
+                override fun onClipboardSuggestionClick(entry: ClipboardEntry) {
+                    feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+                    dismissClipboardSuggestion(consume = true)
+                    commitPendingAndThen {
+                        if (entry.isImage) {
+                            pasteClipboardImage(entry)
+                        } else {
+                            currentInputConnection?.commitText(entry.text, 1)
+                        }
+                    }
+                }
+
+                override fun onClipboardSuggestionDismiss(entry: ClipboardEntry) {
+                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                    dismissClipboardSuggestion(consume = true)
                 }
             }
         }
@@ -429,8 +621,17 @@ class MsimeLiteService : InputMethodService() {
             applyPalette(palette)
             listener = object : ClipboardPanelView.Listener {
                 override fun onPasteText(text: String) {
+                    dismissClipboardSuggestion(consume = true)
                     commitPendingAndThen {
                         currentInputConnection?.commitText(text, 1)
+                    }
+                    setOverlay(ActiveOverlay.NONE)
+                }
+
+                override fun onPasteImage(entry: ClipboardEntry) {
+                    dismissClipboardSuggestion(consume = true)
+                    commitPendingAndThen {
+                        pasteClipboardImage(entry)
                     }
                     setOverlay(ActiveOverlay.NONE)
                 }
@@ -763,7 +964,7 @@ class MsimeLiteService : InputMethodService() {
                 if (activeOverlay == ActiveOverlay.CLIPBOARD) {
                     setOverlay(ActiveOverlay.NONE)
                 } else {
-                    captureCurrentClipboard()
+                    captureCurrentClipboard(showSuggestionIfFresh = false)
                     setOverlay(ActiveOverlay.CLIPBOARD)
                 }
             }
@@ -1332,6 +1533,7 @@ class MsimeLiteService : InputMethodService() {
             hadComposingInEditor = false
             lastComposingTextInEditor = ""
             setOverlay(ActiveOverlay.NONE)
+            dismissClipboardSuggestion(consume = false)
 
             syncConfigIfChanged()
             if (engineReady) {
@@ -1341,6 +1543,7 @@ class MsimeLiteService : InputMethodService() {
                 }
             }
             maybeAutoCapitalizeEnglish()
+            mainHandler.post { captureCurrentClipboard(showSuggestionIfFresh = true) }
         } else {
             hadComposingInEditor = true
             syncConfigIfChanged()
@@ -1363,6 +1566,7 @@ class MsimeLiteService : InputMethodService() {
         candidateActionPopup.dismiss()
         keyboardPickerDialog.dismiss()
         setOverlay(ActiveOverlay.NONE)
+        dismissClipboardSuggestion(consume = false)
         candidateBar?.dismissPreeditPopup()
         if (engineReady) {
             engineExecutor.execute {
@@ -1653,6 +1857,9 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun handleKeyTap(key: KeySpec, touchX: Float, touchY: Float) {
+        if (activeClipboardSuggestion != null) {
+            dismissClipboardSuggestion(consume = true)
+        }
         if (key.action != KeyActionType.SPACE) {
             lastIdleSpaceTimeMs = 0L
         }

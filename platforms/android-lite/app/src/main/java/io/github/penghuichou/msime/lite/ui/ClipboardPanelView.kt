@@ -1,6 +1,9 @@
 package io.github.penghuichou.msime.lite.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -8,16 +11,20 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
+import io.github.penghuichou.msime.lite.prefs.ClipboardEntry
 import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import io.github.penghuichou.msime.lite.theme.MonetPalette
+import java.io.File
 
 /**
- * Fixed-height local clipboard history panel matching Gboard's Monet card grid.
+ * 固定高度的本地剪贴板历史面板（支持文本卡片与图片缩略图卡片，按保留条数与有效期自动清理）。
  */
 class ClipboardPanelView(
     context: Context,
@@ -27,6 +34,7 @@ class ClipboardPanelView(
 
     interface Listener {
         fun onPasteText(text: String)
+        fun onPasteImage(entry: ClipboardEntry)
         fun onCloseClipboard()
     }
 
@@ -66,7 +74,7 @@ class ClipboardPanelView(
     }
 
     private val emptyView = TextView(context).apply {
-        text = "暂无剪贴板记录\n复制文本后会自动出现在这里"
+        text = "暂无剪贴板记录\n复制文本或图片后会自动出现在这里"
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         visibility = View.GONE
@@ -124,7 +132,8 @@ class ClipboardPanelView(
     }
 
     fun refresh() {
-        val items = prefs.getClipboardHistory()
+        val items = prefs.getClipboardEntries().filter { !it.isImage || prefs.clipboardImageEnabled }
+        titleView.text = if (items.isEmpty()) "剪贴板" else "剪贴板 (${items.size})"
         grid.removeAllViews()
         if (items.isEmpty()) {
             emptyView.visibility = View.VISIBLE
@@ -135,22 +144,12 @@ class ClipboardPanelView(
         scrollView.visibility = View.VISIBLE
         scrollView.scrollTo(0, 0)
 
-        for (text in items) {
-            val card = TextView(context).apply {
-                this.text = text
-                maxLines = 3
-                ellipsize = TextUtils.TruncateAt.END
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                setTextColor(palette.keyText)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = 12f * density
-                    setColor(palette.keyNormalBg)
-                }
-                setOnClickListener {
-                    feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
-                    listener?.onPasteText(text)
-                }
+        val imgDir = LitePrefs.clipboardImagesDir(context)
+        for (entry in items) {
+            val card: View = if (entry.isImage) {
+                buildImageCard(entry, File(imgDir, entry.imageFileName))
+            } else {
+                buildTextCard(entry)
             }
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
@@ -161,4 +160,79 @@ class ClipboardPanelView(
             grid.addView(card, lp)
         }
     }
+
+    private fun buildTextCard(entry: ClipboardEntry): View = TextView(context).apply {
+        text = if (entry.sensitive) "••••••（敏感内容）" else entry.text
+        maxLines = 3
+        ellipsize = TextUtils.TruncateAt.END
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        setTextColor(palette.keyText)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = 12f * density
+            setColor(palette.keyNormalBg)
+        }
+        setOnClickListener {
+            feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+            listener?.onPasteText(entry.text)
+        }
+    }
+
+    private fun buildImageCard(entry: ClipboardEntry, file: File): View {
+        val container = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * density
+                setColor(palette.keyNormalBg)
+            }
+            clipToOutline = true
+            setOnClickListener {
+                feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
+                listener?.onPasteImage(entry)
+            }
+        }
+        val bmp = decodeScaledBitmap(file, dp(200))
+        val img = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            if (bmp != null) setImageBitmap(bmp)
+        }
+        val badge = TextView(context).apply {
+            text = "图片"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(Color.WHITE)
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = 8f * density
+                setColor(0x88000000.toInt())
+            }
+        }
+        container.addView(img, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(88)))
+        container.addView(
+            badge,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                marginEnd = dp(6)
+                bottomMargin = dp(6)
+            }
+        )
+        return container
+    }
+
+    private fun decodeScaledBitmap(file: File, reqMaxPx: Int): Bitmap? = runCatching {
+        if (!file.isFile) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+        var sample = 1
+        while (maxDim / (sample * 2) >= reqMaxPx) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+    }.getOrNull()
 }

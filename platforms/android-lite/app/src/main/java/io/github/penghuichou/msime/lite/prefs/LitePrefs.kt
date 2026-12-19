@@ -6,9 +6,34 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+data class ClipboardEntry(
+    val id: String,
+    val type: String,
+    val text: String = "",
+    val imageFileName: String = "",
+    val mimeType: String = "",
+    val timestampMs: Long = 0L,
+    val sensitive: Boolean = false,
+) {
+    val isImage: Boolean get() = type == TYPE_IMAGE && imageFileName.isNotEmpty()
+
+    /** 用于去重和记录是否已被快捷胶囊消费的唯一键 */
+    fun suggestionKey(): String = if (isImage) {
+        "img:$timestampMs:$id"
+    } else {
+        "txt:$timestampMs:${text.hashCode()}"
+    }
+
+    companion object {
+        const val TYPE_TEXT = "text"
+        const val TYPE_IMAGE = "image"
+    }
+}
+
 class LitePrefs(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     /** "shuangpin" or "quanpin" */
     var scheme: String
@@ -361,27 +386,204 @@ class LitePrefs(context: Context) {
         prefs.edit().putString(KEY_RECENT_EMOJIS, current.take(32).joinToString("|")).apply()
     }
 
-    fun getClipboardHistory(): List<String> {
+    /** 工具栏是否显示近期复制内容快捷粘贴胶囊（对齐 Gboard，默认开） */
+    var clipboardSuggestionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_SUGGESTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_CLIPBOARD_SUGGESTION, value).apply()
+
+    /** 剪贴板是否支持保存和粘贴图片（默认开） */
+    var clipboardImageEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_IMAGE, true)
+        set(value) = prefs.edit().putBoolean(KEY_CLIPBOARD_IMAGE, value).apply()
+
+    /** 剪贴板最多保留条数（10 / 24 / 50 / 100，默认 24） */
+    var clipboardMaxItems: Int
+        get() = prefs.getInt(KEY_CLIPBOARD_MAX_ITEMS, 24).coerceIn(5, 200)
+        set(value) {
+            prefs.edit().putInt(KEY_CLIPBOARD_MAX_ITEMS, value.coerceIn(5, 200)).apply()
+            pruneClipboardEntries()
+        }
+
+    /** 剪贴板记录有效期（分钟，0 表示永久；默认 1440 = 24 小时） */
+    var clipboardRetentionMinutes: Int
+        get() = prefs.getInt(KEY_CLIPBOARD_RETENTION_MIN, 1440).coerceAtLeast(0)
+        set(value) {
+            prefs.edit().putInt(KEY_CLIPBOARD_RETENTION_MIN, value.coerceAtLeast(0)).apply()
+            pruneClipboardEntries()
+        }
+
+    /** 最近一次已在工具栏胶囊中粘贴或关闭的剪贴板键，避免反复弹出同一条 */
+    var lastConsumedClipKey: String
+        get() = prefs.getString(KEY_LAST_CONSUMED_CLIP, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_CONSUMED_CLIP, value).apply()
+
+    fun getClipboardEntries(): List<ClipboardEntry> {
         val raw = prefs.getString(KEY_CLIPBOARD_HISTORY, "[]") ?: "[]"
-        return runCatching {
+        val now = System.currentTimeMillis()
+        val ttlMs = clipboardRetentionMinutes.toLong() * 60_000L
+        val imgDir = clipboardImagesDir(appContext)
+        val parsed = ArrayList<ClipboardEntry>()
+        var dirty = false
+
+        runCatching {
             val arr = JSONArray(raw)
-            List(arr.length()) { arr.optString(it, "") }.filter { it.isNotEmpty() }
-        }.getOrDefault(emptyList())
+            for (i in 0 until arr.length()) {
+                val elem = arr.opt(i) ?: continue
+                val entry = when (elem) {
+                    is JSONObject -> {
+                        val type = elem.optString("type", ClipboardEntry.TYPE_TEXT)
+                        val text = elem.optString("text", "")
+                        val imageFileName = elem.optString("imageFileName", "")
+                        val mimeType = elem.optString("mimeType", "")
+                        val ts = elem.optLong("timestampMs", 0L).let { if (it > 0L) it else now }
+                        val id = elem.optString("id", "").ifEmpty {
+                            if (type == ClipboardEntry.TYPE_IMAGE) imageFileName else "t_${text.hashCode()}"
+                        }
+                        val sensitive = elem.optBoolean("sensitive", false)
+                        ClipboardEntry(
+                            id = id,
+                            type = type,
+                            text = text,
+                            imageFileName = imageFileName,
+                            mimeType = mimeType,
+                            timestampMs = ts,
+                            sensitive = sensitive,
+                        )
+                    }
+                    is String -> {
+                        dirty = true
+                        if (elem.isBlank()) continue
+                        ClipboardEntry(
+                            id = "t_${elem.hashCode()}",
+                            type = ClipboardEntry.TYPE_TEXT,
+                            text = elem,
+                            timestampMs = now,
+                        )
+                    }
+                    else -> continue
+                }
+                if (ttlMs > 0L && entry.timestampMs > 0L && (now - entry.timestampMs) > ttlMs) {
+                    dirty = true
+                    continue
+                }
+                if (entry.isImage) {
+                    if (!File(imgDir, entry.imageFileName).isFile) {
+                        dirty = true
+                        continue
+                    }
+                } else if (entry.text.isEmpty()) {
+                    dirty = true
+                    continue
+                }
+                parsed.add(entry)
+            }
+        }
+
+        val maxCount = clipboardMaxItems
+        val trimmed = if (parsed.size > maxCount) {
+            dirty = true
+            parsed.take(maxCount)
+        } else {
+            parsed
+        }
+
+        if (dirty) {
+            saveClipboardEntries(trimmed)
+        }
+        return trimmed
     }
 
-    fun recordClipboardItem(text: String) {
+    fun pruneClipboardEntries() {
+        val kept = getClipboardEntries()
+        saveClipboardEntries(kept)
+    }
+
+    fun recordClipboardText(
+        text: String,
+        timestampMs: Long = System.currentTimeMillis(),
+        sensitive: Boolean = false,
+    ): ClipboardEntry? {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.length > 2000) return
-        val list = getClipboardHistory().toMutableList()
-        list.remove(trimmed)
-        list.add(0, trimmed)
+        if (trimmed.isEmpty() || trimmed.length > 2000) return null
+        val list = getClipboardEntries().toMutableList()
+        val existingIdx = list.indexOfFirst { !it.isImage && it.text == trimmed }
+        if (existingIdx == 0 && list[0].timestampMs == timestampMs) {
+            return list[0]
+        }
+        if (existingIdx >= 0) {
+            list.removeAt(existingIdx)
+        }
+        val entry = ClipboardEntry(
+            id = "t_${trimmed.hashCode()}",
+            type = ClipboardEntry.TYPE_TEXT,
+            text = trimmed,
+            timestampMs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis(),
+            sensitive = sensitive,
+        )
+        list.add(0, entry)
+        saveClipboardEntries(list.take(clipboardMaxItems))
+        return entry
+    }
+
+    fun recordClipboardImage(
+        contentHash: String,
+        imageFileName: String,
+        mimeType: String,
+        timestampMs: Long = System.currentTimeMillis(),
+        sensitive: Boolean = false,
+    ): ClipboardEntry {
+        val list = getClipboardEntries().toMutableList()
+        val existingIdx = list.indexOfFirst { it.isImage && (it.id == contentHash || it.imageFileName == imageFileName) }
+        if (existingIdx == 0 && list[0].timestampMs == timestampMs) {
+            return list[0]
+        }
+        if (existingIdx >= 0) {
+            list.removeAt(existingIdx)
+        }
+        val entry = ClipboardEntry(
+            id = contentHash,
+            type = ClipboardEntry.TYPE_IMAGE,
+            imageFileName = imageFileName,
+            mimeType = mimeType,
+            timestampMs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis(),
+            sensitive = sensitive,
+        )
+        list.add(0, entry)
+        saveClipboardEntries(list.take(clipboardMaxItems))
+        return entry
+    }
+
+    private fun saveClipboardEntries(entries: List<ClipboardEntry>) {
         val arr = JSONArray()
-        list.take(24).forEach { arr.put(it) }
+        val activeFiles = HashSet<String>()
+        for (e in entries) {
+            if (e.isImage) activeFiles.add(e.imageFileName)
+            arr.put(JSONObject().apply {
+                put("id", e.id)
+                put("type", e.type)
+                put("text", e.text)
+                put("imageFileName", e.imageFileName)
+                put("mimeType", e.mimeType)
+                put("timestampMs", e.timestampMs)
+                put("sensitive", e.sensitive)
+            })
+        }
         prefs.edit().putString(KEY_CLIPBOARD_HISTORY, arr.toString()).apply()
+
+        // 清理已过期或被挤出条数上限的孤儿图片文件
+        val imgDir = clipboardImagesDir(appContext)
+        imgDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name !in activeFiles) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     fun clearClipboardHistory() {
         prefs.edit().putString(KEY_CLIPBOARD_HISTORY, "[]").apply()
+        clipboardImagesDir(appContext).listFiles()?.forEach { file ->
+            runCatching { file.delete() }
+        }
     }
 
     val configVersion: Long
@@ -455,6 +657,9 @@ class LitePrefs(context: Context) {
         fun customBackgroundFile(context: Context): File =
             File(File(context.filesDir, "msime-lite").apply { mkdirs() }, "theme_bg.jpg")
 
+        fun clipboardImagesDir(context: Context): File =
+            File(File(context.filesDir, "msime-lite"), "clipboard-images").apply { mkdirs() }
+
         private const val DEFAULT_RECENT_EMOJIS = "😂|😊|❤️|👍|😭|🙏|🔥|🎉|😍|🤣|😅|🤔|👌|✨|🥰|😎|😁|🙌|💯|👏|🤗|😴|🥳|🤩"
 
         private const val KEY_SCHEME = "scheme"
@@ -508,6 +713,11 @@ class LitePrefs(context: Context) {
         private const val KEY_TOOLBAR_MIGRATED_EMOJI_V1 = "toolbar_migrated_emoji_v1"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"
+        private const val KEY_CLIPBOARD_SUGGESTION = "clipboard_suggestion_enabled"
+        private const val KEY_CLIPBOARD_IMAGE = "clipboard_image_enabled"
+        private const val KEY_CLIPBOARD_MAX_ITEMS = "clipboard_max_items"
+        private const val KEY_CLIPBOARD_RETENTION_MIN = "clipboard_retention_minutes"
+        private const val KEY_LAST_CONSUMED_CLIP = "last_consumed_clip_key"
         private const val KEY_CONFIG_VERSION = "config_version"
     }
 }
