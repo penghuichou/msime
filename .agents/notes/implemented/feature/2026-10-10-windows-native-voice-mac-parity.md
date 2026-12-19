@@ -27,15 +27,25 @@ Windows Server 的原生语音（热键或托盘启动，`platforms/windows/src/
 
 ### 剪贴板排除标记
 
+原生粘贴以语音浮层窗口作为剪贴板所有者。清空失败不继续写入；写入完成、关闭剪贴板前取得序列号，等待后再次核对前台、所有者及非零序列号。发生变化时不发送 Ctrl+V。这只能核对到发键前，不能保证目标应用处理粘贴消息时剪贴板仍未被改动。
+
 `copy_text_to_clipboard` 在 `CF_UNICODETEXT` 之外放三个注册格式，值都是 DWORD 0：`ExcludeClipboardContentFromMonitorProcessing`、`CanIncludeInClipboardHistory`、`CanUploadToCloudClipboard`。任一标记放不上就清空剪贴板、改走 `SendInput`，不让识别文本裸着进剪贴板。水杉自己的 `ClipboardMonitor` 认这几个格式，见 [Windows 剪贴板采集跳过敏感内容](2026-10-10-windows-clipboard-privacy-panel-statistics-host-diagnostics.md)。
 
 共享语音面板的 `ctrl_v`（`crates/host-windows` 的 `paste_voice_text`）走同一条规则：写剪贴板时在 `CF_UNICODETEXT` 之前放上同一份名单（`clipboard_privacy::VOICE_CLIPBOARD_MARKERS`），任一标记放不上就清空剪贴板、不发 Ctrl+V，文字留在面板里。剪贴板历史面板的复制和粘贴是用户自己的内容，不带标记。
 
 ### 打字统计
 
-构造时注入 `CommitRecorder`，Server 传入的实现调 `record_typing_statistics_async(..., TypingSource::Voice, 全屏时安静)`。三条路线确实送出文字后记一次，包括 TSF 被拒后退回的 `SendInput`；只记实际送出的那一段：`send_text_via_send_input` 返回送出的 UTF-16 单元数，中途因前台换了而停下时只把前面一段换回 UTF-8 记下。审阅录音由设置应用的面板自己记。`SendInput` 注入的按键带面板注入标记 `PanelTextSendInputExtraInfo`（`tsf/IPC/PassthroughStatistics.h`），tip 的直通统计跳过它们，不会再记一次 unknown。
+构造时注入 `CommitRecorder`，Server 传入的实现调 `record_typing_statistics_async(..., TypingSource::Voice, 全屏时安静)`。三条路线只在 TSF 报告发送成功或系统接受全部事件后按全文记一次，包括 TSF 退回 `SendInput`。这不是编辑器已落字的确认。逐字发送中途停止时只记按下、抬起均成功的前缀，截断的代理对不计；粘贴事件不全时无法推断实际字数，不计。时长仍按采集帧数，不重复计算重试。面板审阅仍由面板自己记。注入的文字带 `PanelTextSendInputExtraInfo`，避免 TIP 重复记为直通字符。
+
+每个 UTF-16 单元需要两条事件，Ctrl+V 需要四条。短写立即停下，只补松开已按下的键。没有发出事件、目标和租约仍有效时，复用六秒的失败浮层，点对勾才重试一次识别后的文字，重新检查代次和焦点，不重传录音、不再覆盖剪贴板。已发送部分事件则显示原文提醒核对，不提供整段重放；失焦照旧取消。
 
 ### 反馈与其余对齐
+
+Windows 豆包原生听写的例外：松键后识别任务未结束时，不允许另一次录音递增代次、丢掉前一次结果。代次已取消或本次不是豆包时不拦截。Windows 的豆包听写首帧设置 `force_to_speech_time=1000`，只保护开头的判停，分句窗口、模型和用户设置不变。依据为[一句话识别参数](https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)，不据此推断真实语音的准确率。凭据测试及其他平台保留原帧。
+
+豆包原生听写在控制线程预留最多 60 秒的单声道浮点采样空间。录音过长就释放副本，不截取片段重发。识别失败时原工作线程等待最多 6 秒，只有失败卡片实际画出之后在同一次提示上按下并抬起右侧对勾，才向原服务重发一次。重发前核对配置和焦点，按 200 毫秒分包，仍受取消和焦点约束。重试不会开启麦克风、写文件、重复统计录音时长或自动循环。面板、正常空结果和不足 0.25 秒的录音不走这条路径。
+
+原生录音持续至少 250 毫秒而采集回调没有交付任何帧时，提示录音失败，不再当作短按。静音样本也是采集到的帧，不按音量猜测麦克风状态。切换服务时不让上一段豆包客户端继续接收新的音频。
 
 - 共享 C++ 转写入口拒绝明确错误、截断与过滤回复，沿用宿主识别失败回调，不把部分正文继续润色或投递，见[转写完整性](../bug-fix/2026-10-19-voice-asr-incomplete-reply.md)。空转写分类保持不变。
 - 润色整体超时 `voice_polish_timeout_ms = 30000`，与 macOS `HTTPVoiceRequest.mm` 相同。共享解析器拒绝明确截断、过滤或带错误信封的回复，保留完整转写，见[响应完整性检查](../bug-fix/2026-10-19-voice-polish-incomplete-reply.md)。
@@ -55,6 +65,11 @@ Windows Server 的原生语音（热键或托盘启动，`platforms/windows/src/
 
 ## Alternatives considered
 
+- 部分发送后从失败处接着输入可以少补字，但 `V` 的按下就可能触发粘贴，Unicode 的按下也可能已被处理。不能靠补发或改走另一条路线保证不重字，只尝试释放按键。
+
+- 自动重试能省一次点击，但会在用户不知情时再次传输音频、可能产生费用。重用失败卡片的操作按钮，且重发确认与普通收起操作分开命中。
+- 立即开始另一段同时等前一段完成能减少间隔，但两段可能争用同一 TSF 组合。保留单会话约束，优先保护已经录完的内容。
+
 - **只用录音开始时 `GetForegroundWindow()` 的进程作为目标** — 与 macOS 记 frontmost 应用最像；但托盘菜单启动录音时前台可能是 Server 自己，投递永远失败。焦点租约的客户端 pid 才是录音所针对的那个输入框所在的进程，开始时的前台窗口只作补充，接住 TSF 客户端和前台窗口分属两个进程的应用。
 - **只用焦点租约的客户端 pid** — 规则更简单；但 UWP 应用和传统控制台里前台窗口的进程不是 TSF 客户端，`sendinput` / `ctrl_v` 恰恰是给这类应用用的提交方式，只比 pid 会让它们的语音全部丢失。
 - **TSF 被拒时一律丢弃，删掉 `SendInput` 退路** — 规则最简单，绝不会打错窗口；但事务锁忙只是一瞬间的争用，丢掉整段录音代价太大。按 `Rejected` 区分焦点失效和一时失败，后者再核对前台，既不丢录音也不打错窗口。
@@ -71,10 +86,16 @@ Windows Server 的原生语音（热键或托盘启动，`platforms/windows/src/
 
 ## Consequences
 
+- 只在豆包原生录音期间及其收尾临时多占最多约 3.7 MiB 采样空间。重发接近原时长，且可能再次计费。不会缓存后续按键；上一段未处理完时需要等结果或取消后重新按键。
+
 - **收益**：失败提示和 macOS 一样先给出分类、再给出原因，短提示不再占一整张卡片；浮层除了两个圆钮不再挡住下面窗口的点击。识别文字只会进入开始录音时的那个输入框所在的进程；焦点一离开，录音和进行中的识别、润色都取消。`ctrl_v` 的识别文本不进任何剪贴板历史。润色在 30 秒内返回都能生效。原生语音计入打字统计。没听到说话、麦克风权限、设备不可用都有能照着做的提示；✓ 在识别中也有作用；提示音文件坏了仍有声音；录音中换输出设备也保持安静。
 - **代价与已知上限**：`maintain()` 在语音进行中每轮拿一次焦点闸门的锁，与 `VoiceControllerDispatch` 相同的代价。焦点租约有效、但人切到一个没有水杉 tip 的应用时，TSF 路线仍把文字提交进原来的文档（那正是录音的目标，不会写进别的窗口），录音不会因此取消，这与 macOS 失焦即取消不完全相同。`ctrl_v` 写入剪贴板后前台才换走时，文字留在已标记的剪贴板里而不粘贴。权限判断依赖 miniaudio 把 `E_ACCESSDENIED` 译成 `MA_ACCESS_DENIED`，以及 Windows 在隐私开关关闭时确实返回它；`GetMessageExtraInfo()` 在 tip 里取得到 `SendInput` 的 `dwExtraInfo`，以及默认设备通知的到达时机，都没有在真机上验证。
 
 ## Verification
+
+- `windows-voice-commit-policy` 用模拟返回值覆盖首字失败、中途失败、单个按下事件、代理对边界和 Ctrl+V 接受 0 至 4 条事件时的松键范围，并验证剪贴板序列号与所有者。测试不向真实编辑器注入按键。
+
+`windows-voice-session-epoch` 覆盖待提交保护、确认只能消费一次、过期、取消、超长放弃、完整分包和中途停止。`windows-voice-session-policy` 区分短按与零采样，`windows-server-smoke` 验证收起、过期提示和当前提示之间的点击边界。共享帧测试解压首帧，比较保护开启前后只有起始判停字段不同。
 
 - `platforms/windows/tests/voice/voice_commit_policy.cpp`（`windows-voice-commit-policy`）：提交路线、前台目标核对（含目标为 0 或 Server 自己，以及前台窗口仍是录音开始时那一个但属于别的进程）、投递时租约失效即不投、TSF 被拒后只在非焦点失效且目标仍有效时退回、管道写失败时租约已被 Server 作废也照样按前台退回、失焦取消只针对进行中的原生语音、剪贴板标记的格式名和值。
 - `crates/host-windows/tests/clipboard_privacy_policy.rs`：面板语音的标记名单与 `VoiceCommitPolicy.h` 的 `voice_clipboard_markers` 逐项相同且值都是 0。

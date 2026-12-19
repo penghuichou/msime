@@ -22,8 +22,8 @@ use crate::lattice::decode::{
     PinnedSpan, SentenceNgramTables, SENTENCE_PATHS,
 };
 use crate::lattice::merge::{
-    decode_lattice, decode_lattice_borrowed, merge_decoded, merge_decoded_borrowed,
-    whole_sentence_insert_position, DecodedSentences,
+    decode_lattice, decode_lattice_borrowed, lattice_accepts_pinyin_segments, merge_decoded,
+    merge_decoded_borrowed, whole_sentence_insert_position, DecodedSentences,
 };
 use crate::lattice::neural::{
     shared_sentence_model, NeuralReranker, CONTEXT_CHARACTERS, MAX_RERANK_PATHS,
@@ -40,7 +40,7 @@ use crate::pinyin::segment::{
     cut_pinyin_by_mode, is_complete_pinyin_input, join_segments, split_segments, CutMode,
 };
 use crate::pinyin::syllables::{
-    has_only_complete_pinyin_segments, is_intact, is_prefix, normalize_umlaut_aliases,
+    has_only_complete_pinyin_segments, is_intact, normalize_umlaut_aliases,
     sparse_pinyin_fallback_segments,
 };
 use crate::shared_string::SharedString;
@@ -70,6 +70,7 @@ use super::typo_edges::{collect_typo_edges, EditWindowCache, EDIT_WINDOW_CACHE_C
 #[cfg(test)]
 mod marking_buffer_tests;
 
+mod middle_initial;
 mod page_copy;
 mod path_page;
 
@@ -404,8 +405,13 @@ impl QuanpinDictionary {
                 Vec::new()
             };
             let typed = fuzzy_segmentation(segmentation, &normalized_segments);
-            let rows = self.fuzzy_candidates(typed.as_ref(), fuzzy);
+            let mut rows = self.fuzzy_candidates(typed.as_ref(), fuzzy);
             mark_fuzzy_tail_completions(&mut result, &rows, raw);
+            if autocorrect_types & autocorrect_type::TRANSPOSITION != 0
+                && is_single_transposition(raw, &self.pinyin_segmentation)
+            {
+                self.append_corrected_fuzzy_words(fuzzy, &mut rows);
+            }
             // 同词的字面前缀不能遮住覆盖更多输入的模糊整词。
             merge_series_by_coverage(&mut result, rows);
             promote_learned_fuzzy_rows(&mut result, &self.paths.user(USER_JOURNAL));
@@ -642,6 +648,37 @@ impl QuanpinDictionary {
         true
     }
 
+    /// #12277：只补查乱序纠正后的主读法整词，不把每条纠错备选和每一级前缀再展开一遍。
+    fn append_corrected_fuzzy_words(
+        &mut self,
+        fuzzy: FuzzyPinyinOptions,
+        rows: &mut Vec<WordItem>,
+    ) {
+        let reading = self.pinyin_segmentation.as_str();
+        if !reading.contains('\'') || !reading.split('\'').all(is_intact) {
+            return;
+        }
+        let limit = FUZZY_SEGMENTATION_LIMIT;
+        if append_cached_fuzzy_rows(&mut self.fuzzy_row_cache, fuzzy.rules, limit, reading, rows)
+            .is_ok()
+        {
+            return;
+        }
+        let segments: Vec<_> = reading.split('\'').collect();
+        let paths = fuzzy_segmentations(&segments, fuzzy, limit);
+        if !paths.is_empty() {
+            append_queried_fuzzy_rows(
+                &self.database,
+                &mut self.fuzzy_row_cache,
+                &paths,
+                fuzzy.rules,
+                limit,
+                reading,
+                rows,
+            );
+        }
+    }
+
     /// 切分的模糊候选按规则与读法缓存（QD:1680-1709），双拼也复用该路径。
     pub fn fuzzy_candidates(
         &mut self,
@@ -856,6 +893,43 @@ impl QuanpinDictionary {
         decode_pinned(syllables, &mut lookup, &options, pins)
     }
 
+    /// 与 [`Self::convert_pinned`] 相同的钉住转换，但在选首选之前先让已加载的神经重排器对多条
+    /// 候选整句路径重排：与 26 键全拼整句一致，用键盘句子模型在 `rescoring_context` 语境下挑出
+    /// 更贴近语用的整句。没有重排器时退回原首选（等价于 [`Self::convert_pinned`]）。
+    pub fn convert_pinned_reranked(
+        &mut self,
+        syllables: &[String],
+        pins: &[PinnedSpan],
+    ) -> Vec<PinnedSpan> {
+        if self.rerankers.is_empty() {
+            return self.convert_pinned(syllables, pins);
+        }
+        self.validate_row_caches();
+        let personal = Arc::clone(&self.personal);
+        let model = personal.model();
+        let mut options = self.sentence_tables.options(false);
+        options.personal = Some(&*model);
+        options.bigram_memo = Some(&self.bigram_memo);
+        // 神经重排要对多条候选打分，先让格解码多出几条。
+        options.nbest = MAX_RERANK_PATHS;
+        options.emit = MAX_RERANK_PATHS;
+        let span_limit = options.span_limit;
+        let database = &self.database;
+        let lattice_spans = &mut self.lattice_span_cache;
+        let mut lookup =
+            |span: &[String]| cached_lattice_span(database, lattice_spans, span, span_limit);
+        let mut paths =
+            crate::lattice::decode::decode_pinned_paths(syllables, &mut lookup, &options, pins);
+        let context = self.rescoring_context.clone();
+        for reranker in &mut self.rerankers {
+            reranker.rerank(&mut paths, &context);
+        }
+        let Some(best) = paths.into_iter().next() else {
+            return Vec::new();
+        };
+        crate::lattice::decode::pinned_spans_from_path(best, syllables.len())
+    }
+
     /// Umlaut-normalised canonical key, one complete syllable per Han character, no re-cut; an existing row is OK without a journal write (QD:1215-1268).
     pub fn create_word_from_canonical_pinyin(&mut self, pinyin: &str, word: &str) -> Result<()> {
         // Online rows arrive with the typed spelling; they are stored under the nve/lve/ju keys queries resolve to.
@@ -941,6 +1015,15 @@ impl QuanpinDictionary {
             }
         }
         self.reset_cache();
+    }
+
+    /// 同上，但调用方给的是引用：内容没变时不再复制一份。混输每次候选查询都会同步一次，
+    /// `session::tests` 的 preedit 用例按分配次数盯这条路径。
+    pub fn set_sentence_association_ref(&mut self, options: &SentenceAssociationOptions) {
+        if self.sentence_association == *options {
+            return;
+        }
+        self.set_sentence_association(options.clone());
     }
 
     /// Keeps the part of the committed text the rerankers read; while they run it is part of every series slot (`series_slot`).
@@ -1468,9 +1551,10 @@ impl QuanpinDictionary {
             Self::append_query_rows(&mut result, rows);
         }
 
-        if segments.len() >= 2 && Self::lattice_accepts_incomplete_segments(segments) {
+        if segments.len() >= 2 && lattice_accepts_pinyin_segments(segments) {
             if include_typos {
                 self.merge_sentences(&mut result, raw, segmentation, segments);
+                self.retain_matching_tail_sentence(&mut result, raw, segmentation, segments);
             } else {
                 self.merge_sentences_with_typos(&mut result, raw, segmentation, segments, false);
             }
@@ -1490,30 +1574,15 @@ impl QuanpinDictionary {
         result
     }
 
-    fn lattice_accepts_incomplete_segments(segments: &[String]) -> bool {
-        if segments.iter().all(|segment| is_intact(segment)) {
-            return !segments.is_empty();
-        }
-        let incomplete = segments
-            .iter()
-            .filter(|segment| !is_intact(segment))
-            .count();
-        let complete = segments.len().saturating_sub(incomplete);
-        segments.len() >= 3
-            && incomplete >= 2
-            && complete > 0
-            && segments.iter().all(|segment| is_prefix(segment))
-    }
-
     /// 末尾是未完成音节、且整串本身不走词网格时，保留其前面最长完整前缀的整句候选（#11795）。
     /// 逐键输入长句时刚按下新音节声母或半个音节会形成单个未完成尾音节，词网格跳过整串；
     /// 保留最长完整前缀的整句可避免候选栏瞬间退回短词并闪烁。
     fn retains_complete_prefix_sentence(segments: &[String]) -> bool {
-        if segments.len() < 3 || Self::lattice_accepts_incomplete_segments(segments) {
+        if segments.len() < 3 || lattice_accepts_pinyin_segments(segments) {
             return false;
         }
         segments.split_last().is_some_and(|(last, leading)| {
-            !is_intact(last) && Self::lattice_accepts_incomplete_segments(leading)
+            !is_intact(last) && lattice_accepts_pinyin_segments(leading)
         })
     }
 
@@ -2508,6 +2577,17 @@ fn series_slot_key(
         slot.push_str(rescoring_context);
     }
     slot
+}
+
+fn is_single_transposition(raw: &str, reading: &str) -> bool {
+    let mut typed = raw.bytes();
+    let mut corrected = reading.bytes().filter(|&byte| byte != b'\'');
+    while let (Some(a), Some(b)) = (typed.next(), corrected.next()) {
+        if a != b {
+            return typed.next() == Some(b) && corrected.next() == Some(a) && typed.eq(corrected);
+        }
+    }
+    false
 }
 
 fn fuzzy_segmentation<'a>(segmentation: &'a str, normalized_segments: &[String]) -> Cow<'a, str> {

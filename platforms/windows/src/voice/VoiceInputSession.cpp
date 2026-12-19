@@ -27,7 +27,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <new>
 #include <nlohmann/json.hpp>
+#include <thread>
 #include <type_traits>
 
 namespace msime::windows {
@@ -200,32 +202,21 @@ bool target_in_foreground(const CommitTarget &target) {
       foreground_matches && (!target.lease_current || target.lease_current()));
 }
 
-// 逐个 UTF-16 单元模拟输入，每 16 个单元前确认一次目标仍在前台，前台换了就停下，和 macOS 按块投递时反复检查 current() 一样。返回实际送出的 UTF-16 单元数，停下时不会落在代理对中间；送出了一部分时调用方不能再走别的路线重复上屏，打字统计也只记送出的那一段。
-std::size_t send_text_via_send_input(std::wstring_view text, const CommitTarget &target) {
-  constexpr std::size_t kCheckUnits = 16;
-  std::size_t since_check = kCheckUnits;
-  std::size_t sent = 0;
-  for (const wchar_t ch : text) {
-    // 不在代理对中间停下，低位代理总跟着它的高位代理发出。
-    const bool low_surrogate = ch >= 0xDC00 && ch <= 0xDFFF;
-    if (since_check >= kCheckUnits && !low_surrogate) {
-      if (!target_in_foreground(target))
-        return sent;
-      since_check = 0;
-    }
-    INPUT input[2]{};
-    input[0].type = INPUT_KEYBOARD;
-    input[0].ki.wScan = static_cast<WORD>(ch);
-    input[0].ki.dwFlags = KEYEVENTF_UNICODE;
-    // 这段文字由 Server 记作 voice，带上面板注入标记，tip 就不会再把它当直通字符记一次。
-    input[0].ki.dwExtraInfo = static_cast<ULONG_PTR>(PanelTextSendInputExtraInfo);
-    input[1] = input[0];
-    input[1].ki.dwFlags |= KEYEVENTF_KEYUP;
-    (void)SendInput(2, input, sizeof(INPUT));
-    ++sent;
-    ++since_check;
-  }
-  return sent;
+VoiceDeliveryResult send_text_via_send_input(std::wstring_view text, const CommitTarget &target) {
+  INPUT input[2]{};
+  input[0].type = INPUT_KEYBOARD;
+  input[0].ki.dwFlags = KEYEVENTF_UNICODE;
+  // 这段文字由 Server 记作 voice，带上面板注入标记，tip 就不会再把它当直通字符记一次。
+  input[0].ki.dwExtraInfo = static_cast<ULONG_PTR>(PanelTextSendInputExtraInfo);
+  input[1] = input[0];
+  input[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+  return send_voice_units(
+      text, [&] { return target_in_foreground(target); },
+      [&](wchar_t ch) {
+        input[0].ki.wScan = input[1].ki.wScan = static_cast<WORD>(ch);
+        return SendInput(2, input, sizeof(INPUT));
+      },
+      [&](wchar_t) { (void)SendInput(1, input + 1, sizeof(INPUT)); });
 }
 
 // 把一个 DWORD 值以注册格式放进已打开的剪贴板。
@@ -251,8 +242,8 @@ bool set_clipboard_marker(const VoiceClipboardMarker &marker) {
   return true;
 }
 
-bool copy_text_to_clipboard(std::wstring_view text) {
-  if (!OpenClipboard(nullptr))
+bool copy_text_to_clipboard(std::wstring_view text, HWND owner, DWORD &sequence) {
+  if (!owner || !OpenClipboard(owner))
     return false;
   const auto bytes = (text.size() + 1) * sizeof(wchar_t);
   HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -269,7 +260,11 @@ bool copy_text_to_clipboard(std::wstring_view text) {
   std::memcpy(destination, text.data(), text.size() * sizeof(wchar_t));
   static_cast<wchar_t *>(destination)[text.size()] = L'\0';
   GlobalUnlock(memory);
-  EmptyClipboard();
+  if (!EmptyClipboard()) {
+    GlobalFree(memory);
+    CloseClipboard();
+    return false;
+  }
   // 识别文本不能留在任何剪贴板历史里，包括水杉自己的。标记放不上就整段不走剪贴板，调用方改用 SendInput。
   for (const auto &marker : voice_clipboard_markers)
     if (!set_clipboard_marker(marker)) {
@@ -284,19 +279,22 @@ bool copy_text_to_clipboard(std::wstring_view text) {
     CloseClipboard();
     return false;
   }
-  CloseClipboard();
-  return true;
+  sequence = GetClipboardSequenceNumber();
+  return CloseClipboard() != FALSE;
 }
 
-// 返回送出的 UTF-16 单元数，粘贴出去就是整段。写剪贴板前后各确认一次目标仍在前台；写入后前台换了就不粘贴，文字只留在已标记为不进历史的剪贴板里。
-std::size_t send_text_via_ctrl_v(std::wstring_view text, const CommitTarget &target) {
+VoiceDeliveryResult send_text_via_ctrl_v(std::wstring_view text, const CommitTarget &target, HWND owner) {
   if (!target_in_foreground(target))
-    return 0;
-  if (!copy_text_to_clipboard(text))
+    return {};
+  DWORD sequence = 0;
+  if (!copy_text_to_clipboard(text, owner, sequence))
     return send_text_via_send_input(text, target);
   Sleep(30);
   if (!target_in_foreground(target))
-    return 0;
+    return {};
+  // 写入时持有剪贴板，粘贴前再核对所有者和序列号，不能粘贴等待期间别人复制的内容。
+  if (!voice_clipboard_current(sequence, GetClipboardSequenceNumber(), GetClipboardOwner() == owner))
+    return {VoiceDelivery::Failed, 0};
   INPUT input[4]{};
   input[0].type = INPUT_KEYBOARD;
   input[0].ki.wVk = VK_CONTROL;
@@ -306,8 +304,10 @@ std::size_t send_text_via_ctrl_v(std::wstring_view text, const CommitTarget &tar
   input[2].ki.dwFlags = KEYEVENTF_KEYUP;
   input[3] = input[0];
   input[3].ki.dwFlags = KEYEVENTF_KEYUP;
-  (void)SendInput(4, input, sizeof(INPUT));
-  return text.size();
+  const auto status = send_voice_chord([&](UINT first, UINT count) {
+    return SendInput(count, input + first, sizeof(INPUT));
+  });
+  return {status, status == VoiceDelivery::Complete ? text.size() : 0};
 }
 
 // The epoch gate prevents generation changes during each visible effect. A new session or a later failure takes the overlay over, so the wait ends early and leaves the overlay to it. This sleeps, so it runs on a worker: the overlay's window belongs to the control thread, and a sleeping control thread would paint nothing and then hide it at once.
@@ -554,6 +554,23 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
     return false;
   if (!capture_ || !lease_provider_ || !sender_ || !config_provider_)
     return false;
+  const auto previous = session_.load();
+  bool pending;
+  {
+    std::lock_guard lock(doubao_mutex_);
+    pending = doubao_finish_pending(previous, finishing_session_.load(), !!doubao_);
+  }
+  if (pending) {
+    // 上次按对勾收起后再按热键，仍应能看到上一段在处理，也能主动取消。
+    session_.with_current(previous, [&] {
+      if (dismissed_session_.exchange(0) == previous && finishing_session_.load() == previous) {
+        overlay_.set_compact_status(WaveOverlay::CompactStatus::Recognizing);
+        overlay_.set_actions_visible(true);
+        overlay_.show();
+      }
+    });
+    return false;
+  }
   VoiceInputConfig config = config_provider_();
   if (review)
     config.language = std::string(language);
@@ -677,6 +694,18 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
       starting_.store(false);
       return refuse(voice_failure_notice(VoiceFailure::Provider, voice_doubao_start_message));
     }
+    if (!review) {
+      // 只在控制线程分配。内存不足时仍能使用流式识别，不提供重发。
+      try {
+        samples_.reserve(doubao_retry_limit);
+      } catch (const std::bad_alloc &) {
+        std::vector<float>().swap(samples_);
+      }
+    }
+  } else {
+    // 已取消或过短的听写不能截走下一次使用其他服务的采集回调。
+    std::lock_guard lock(doubao_mutex_);
+    doubao_.reset();
   }
   // 阿里云百炼（chat_audio）一次能上传的录音短得多（约 218 秒），录到它就结束并提交，和 macOS 一样，不让录满后整段被拒。
   const std::size_t batch_limit = batch_capture_sample_limit_for(config.asr_provider);
@@ -704,15 +733,15 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
       std::lock_guard stream_lock(local_stream_mutex_);
       local_feed = local_stream_;
     }
-    // Streaming bypasses the batch buffer. Its own bounded queue reports an
-    // overflow to maintain(), which cancels the recording instead of silently
-    // dropping the second half of a hands-free dictation.
+    // 先送流式队列。只有豆包原生听写临时保留一份有上限的重试音频，不套用批量上传的停录规则。
     if (client)
       client->PushFloatSamples(samples, frames);
     else if (local_feed && !local_feed->push(samples, frames))
       local_stream_overflow_.store(true);
     std::lock_guard lock(samples_mutex_);
     if (client || local_feed) {
+      if (client && !review && samples_.capacity() >= doubao_retry_limit)
+        keep_doubao_audio(samples_, captured_frames_, samples, frames);
       captured_frames_ += frames;
       return;
     }
@@ -724,6 +753,7 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
       capture_full_.store(true);
   }, config.capture.device_id);
   if (!started) {
+    std::vector<float>().swap(samples_);
     std::shared_ptr<DoubaoAsrClient> client;
     {
       std::lock_guard lock(doubao_mutex_);
@@ -738,6 +768,7 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
   }
   if (cancel_requested_.load()) {
     capture_->stop();
+    std::vector<float>().swap(samples_);
     std::shared_ptr<DoubaoAsrClient> client;
     {
       std::lock_guard lock(doubao_mutex_);
@@ -750,6 +781,7 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
     starting_.store(false);
     return false;
   }
+  capture_started_ = std::chrono::steady_clock::now();
   recording_.store(true);
   starting_.store(false);
   if (!review) {
@@ -803,6 +835,7 @@ bool VoiceInputSession::start(std::shared_ptr<VoiceReviewResult> review,
 void VoiceInputSession::stop() {
   if (!recording_.exchange(false))
     return;
+  const auto elapsed = std::chrono::steady_clock::now() - capture_started_;
   if (capture_)
     capture_->stop();
   if (local_stream_overflow_.exchange(false)) {
@@ -875,6 +908,7 @@ void VoiceInputSession::stop() {
                     L"", generation);
   };
   if (!lease) {
+    std::vector<float>().swap(samples_);
     if (review)
       review->fail();
     if (doubao)
@@ -899,6 +933,9 @@ void VoiceInputSession::stop() {
     drop_local_stream();
     cancel_inline();
     clear_overlay();
+    if (!review && voice_capture_missing(captured_frames, elapsed))
+      report_failure(voice_failure_notice(VoiceFailure::Capture, voice_capture_interrupted_message),
+                     session_.load());
     return;
   }
   const uint64_t session = session_.load();
@@ -1006,8 +1043,27 @@ void VoiceInputSession::finish(std::vector<float> samples, std::size_t captured_
       text = recognize_local(samples, config, cancelled);
     } else if (doubao) {
       text = doubao->Finish();
-      const auto error = doubao->LastError();
-      if (text.empty() && !error.empty()) {
+      auto error = doubao->LastError();
+      if (!error.empty() && !review && focus_validator_ && !samples.empty() &&
+          samples.size() == captured_frames) {
+        cancel_inline();
+        if (!focus_validator_(lease) ||
+            !offer_retry(session, L"识别失败，点对勾重发录音（可能再次计费）", wide(error))) {
+          clear_current_overlay();
+          release_doubao();
+          return;
+        }
+        auto retried = replay_doubao(samples, config, lease, session, doubao);
+        if (!retried) {
+          clear_current_overlay();
+          release_doubao();
+          return;
+        }
+        text = std::move(*retried);
+        error = doubao->LastError();
+      }
+      std::vector<float>().swap(samples);
+      if (!error.empty()) {
         cancel_inline();
         clear_current_overlay();
         release_doubao();
@@ -1110,21 +1166,24 @@ void VoiceInputSession::finish(std::vector<float> samples, std::size_t captured_
   // 繁体输出打开、当前方案做简繁转换时，原生语音三条路线上屏的都是转换后的繁体，与 macOS applyVoiceResult（模拟按键和粘贴）及 TSF 路线经 displayTransition 转换一致；打字统计也记转换后的文字。开关在投递这一刻读，录音中途切换按最新状态。面板的审阅录音把原文交给面板，由面板决定怎样上屏。
   if (!review && config_provider_().traditional_output)
     final_text = simplified_to_traditional(final_text, true, config_provider_().traditional_variant);
-  // 实际送出的 UTF-16 单元数；SendInput 中途因前台换了而停下时只是前面一段。
-  std::size_t delivered = 0;
+  VoiceDeliveryResult delivered;
   std::wstring converted;
+  const auto finish_delivery = [&] {
+    if (delivered.status == VoiceDelivery::Complete || delivered.status == VoiceDelivery::Stale)
+      clear_overlay();
+  };
   session_.with_current(session, [&] {
     deliver_voice_result(review, final_text, [&] {
       overlay_.set_compact_status(WaveOverlay::CompactStatus::None);
-      overlay_.set_transcript(wide(final_text));
       converted = wide(final_text);
+      overlay_.set_transcript(converted);
       const auto generation = static_cast<wchar_t>((session % 0xfffeu) + 1u);
       switch (voice_commit_route(config.commit_mode)) {
       case VoiceCommitRoute::SendInput:
         delivered = send_text_via_send_input(converted, target);
         break;
       case VoiceCommitRoute::CtrlV:
-        delivered = send_text_via_ctrl_v(converted, target);
+        delivered = send_text_via_ctrl_v(converted, target, overlay_.handle());
         break;
       case VoiceCommitRoute::Tsf: {
         const auto encoded = voice_composition_bytes(
@@ -1135,7 +1194,7 @@ void VoiceInputSession::finish(std::vector<float> samples, std::size_t captured_
                               converted, generation)
                     : VoiceCompositionResult::Rejected;
         if (result == VoiceCompositionResult::Sent) {
-          delivered = converted.size();
+          delivered = {VoiceDelivery::Complete, converted.size()};
           break;
         }
         if (stream_inline)
@@ -1157,14 +1216,27 @@ void VoiceInputSession::finish(std::vector<float> samples, std::size_t captured_
         break;
       }
       }
-      clear_overlay();
+      finish_delivery();
     });
   });
-  // 三条路线送出的语音文字都记作 voice，与 macOS 投递路线一致。只记实际送出的那一段：SendInput 中途因前台换了而停下时，后面没进编辑器的文字不算。SendInput 注入的按键带着面板注入标记，tip 的直通统计会跳过它们，不会重复计成 unknown；Ctrl+V 本身带 Ctrl，也不进直通统计。
-  if (delivered > 0 && !review && commit_recorder_)
-    commit_recorder_(delivered >= converted.size()
+  // 只重试一次已经识别出的文字。等待确认时不能占住代次锁，确认后重新核对代次和焦点。
+  if (delivered.status == VoiceDelivery::Failed && focus_validator_ && target_in_foreground(target)) {
+    const bool retry = offer_retry(session, L"未上屏，点对勾重试输入", converted);
+    session_.with_current(session, [&] {
+      delivered = retry ? send_text_via_send_input(converted, target) : VoiceDeliveryResult{};
+      finish_delivery();
+    });
+  }
+  if (delivered.status == VoiceDelivery::Partial || delivered.status == VoiceDelivery::Failed) {
+    const char *message = delivered.status == VoiceDelivery::Partial
+                              ? "可能只输入了部分文字，请核对原文"
+                              : "语音文字未能上屏";
+    report_failure({message, final_text}, session);
+  }
+  if (delivered.units > 0 && !review && commit_recorder_)
+    commit_recorder_(delivered.units == converted.size()
                          ? final_text
-                         : utf8(std::wstring_view(converted).substr(0, delivered)),
+                         : utf8(std::wstring_view(converted).substr(0, delivered.units)),
                      voice_statistics_milliseconds(captured_frames, kSampleRate));
   release_doubao();
   {
@@ -1224,6 +1296,71 @@ void VoiceInputSession::release_idle_local_model() {
   });
 }
 
+bool VoiceInputSession::offer_retry(uint64_t session, const std::wstring &headline,
+                                   const std::wstring &detail) {
+  if (!session_.with_current(session, [&] {
+        overlay_.set_compact_status(WaveOverlay::CompactStatus::None);
+        overlay_.set_show_transcript(true);
+        dismissed_session_.store(0);
+        overlay_.set_failure(headline, detail, session);
+        retry_prompt_.offer(session, DoubaoRetryPrompt::Clock::now() +
+                                        std::chrono::milliseconds(kFailureDisplayMs));
+        overlay_.show();
+      }))
+    return false;
+  return retry_prompt_.wait(session);
+}
+
+void VoiceInputSession::confirm_retry() {
+  if (lease_ && focus_validator_ && focus_validator_(*lease_))
+    retry_prompt_.accept(session_.load());
+}
+
+std::optional<std::string> VoiceInputSession::replay_doubao(
+    const std::vector<float> &samples, const VoiceInputConfig &config, const FocusLease &lease,
+    uint64_t session, std::shared_ptr<DoubaoAsrClient> &client) {
+  const auto current = config_provider_();
+  if (!current.enabled || current.asr_provider != config.asr_provider ||
+      current.endpoint != config.endpoint || current.resource_id != config.resource_id ||
+      current.doubao_auth_mode != config.doubao_auth_mode ||
+      current.app_key != config.app_key || current.token != config.token ||
+      !focus_validator_(lease))
+    return std::nullopt;
+  auto retry = std::make_shared<DoubaoAsrClient>(
+      resolved_asr_endpoint(config.asr_provider, config.endpoint), config.doubao_auth_mode,
+      config.app_key, config.token, config.resource_id, config.enable_itn, config.enable_punc,
+      config.enable_ddc, config.boosting_table_id);
+  bool started = false;
+  if (!session_.with_current(session, [&] {
+        if (!retry->Start())
+          return;
+        started = true;
+        overlay_.set_failure(L"", L"");
+        overlay_.set_compact_status(WaveOverlay::CompactStatus::Recognizing);
+        std::lock_guard lock(doubao_mutex_);
+        doubao_ = retry;
+      }) || !started)
+    return std::nullopt;
+  client = retry;
+  const bool sent = replay_doubao_audio(
+      samples,
+      [&](const float *data, std::size_t count) {
+        if (session_.load() != session || cancel_requested_.load() ||
+            !retry->LastError().empty() || !focus_validator_(lease))
+          return false;
+        retry->PushFloatSamples(data, count);
+        return true;
+      },
+      [](auto delay) { std::this_thread::sleep_for(delay); });
+  if (!sent) {
+    retry->Cancel();
+    if (retry->LastError().empty())
+      return std::nullopt;
+    return std::string{};
+  }
+  return retry->Finish();
+}
+
 void VoiceInputSession::cancel() { cancel_session(false); }
 
 void VoiceInputSession::cancel_session(bool failed) {
@@ -1237,6 +1374,7 @@ void VoiceInputSession::cancel_session(bool failed) {
   const bool was_recording = recording_.exchange(false);
   cancel_requested_.store(true);
   const auto session = session_.fetch_add(1);
+  retry_prompt_.cancel();
   locked_.store(false);
   VoiceInputConfig config;
   {
@@ -1253,6 +1391,7 @@ void VoiceInputSession::cancel_session(bool failed) {
   lease_.reset();
   if ((was_recording || starting_.load()) && capture_)
     capture_->stop();
+  std::vector<float>().swap(samples_);
   std::shared_ptr<DoubaoAsrClient> doubao;
   {
     std::lock_guard lock(doubao_mutex_);
@@ -1293,8 +1432,10 @@ void VoiceInputSession::dismiss_processing() {
   const uint64_t session = session_.load();
   if (finishing_session_.load() != session)
     return;
-  dismissed_session_.store(session);
-  session_.with_current(session, [&] { clear_overlay(); });
+  session_.with_current(session, [&] {
+    clear_overlay();
+    dismissed_session_.store(session);
+  });
 }
 
 void VoiceInputSession::lock() {
@@ -1403,6 +1544,7 @@ void VoiceInputSession::report_failure(const VoiceFailureNotice &failure,
 }
 
 void VoiceInputSession::clear_overlay() {
+  dismissed_session_.store(0);
   overlay_.set_listening(false);
   overlay_.set_input_level(0.0f);
   overlay_.set_show_transcript(true);
