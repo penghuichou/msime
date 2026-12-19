@@ -182,6 +182,11 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    /** 中文状态下按 Shift 临时进入英文单词候选模式（默认开，对齐 Gboard） */
+    var shiftTempEnglish: Boolean
+        get() = prefs.getBoolean(KEY_SHIFT_TEMP_ENGLISH, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHIFT_TEMP_ENGLISH, value).apply()
+
     var englishAutoCapitalize: Boolean
         get() = prefs.getBoolean(KEY_EN_AUTO_CAP, true)
         set(value) = prefs.edit().putBoolean(KEY_EN_AUTO_CAP, value).apply()
@@ -474,6 +479,7 @@ class LitePrefs(context: Context) {
         private const val KEY_AUTOCORRECT_TRANSPOSITION = "autocorrect_transposition"
         private const val KEY_AUTOCORRECT_NEIGHBOR = "autocorrect_neighbor"
         private const val KEY_AUTOCORRECT_MISSING_EXTRA = "autocorrect_missing_extra"
+        private const val KEY_SHIFT_TEMP_ENGLISH = "shift_temp_english"
         private const val KEY_EN_AUTO_CAP = "en_auto_cap"
         private const val KEY_PAIRED_PUNCT_ZH = "paired_punct_zh"
         private const val KEY_PAIRED_PUNCT_EN = "paired_punct_en"

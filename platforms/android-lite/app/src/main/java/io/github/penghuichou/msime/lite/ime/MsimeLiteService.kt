@@ -158,6 +158,12 @@ class MsimeLiteService : InputMethodService() {
     private var lastShiftTapTimeMs = 0L
     private var lastIdleSpaceTimeMs = 0L
     private var hadComposingInEditor = false
+    private var lastComposingTextInEditor = ""
+    private var tempEnglishActive = false
+    private var currentEditorPackage = ""
+    private var currentEditorFieldId = 0
+    private var currentEditorInputType = 0
+    private var currentEditorImeOptions = 0
     private var activeOverlay = ActiveOverlay.NONE
     private var currentState = EngineState()
     private var currentImeAction = EditorInfo.IME_ACTION_NONE
@@ -530,7 +536,15 @@ class MsimeLiteService : InputMethodService() {
 
                 override fun onEnter() {
                     if (engineReady && currentState.composing) {
-                        runEngine { NativeEngine.command(EngineCommands.COMMIT_RAW) }
+                        val exitTemp = tempEnglishActive
+                        if (exitTemp) tempEnglishActive = false
+                        runEngine {
+                            val resp = NativeEngine.command(EngineCommands.COMMIT_RAW)
+                            if (exitTemp && !resp.state.composing) {
+                                runCatching { NativeEngine.setDedicatedEnglish(false) }
+                            }
+                            resp
+                        }
                     } else {
                         setOverlay(ActiveOverlay.NONE)
                         performEnterAction()
@@ -835,7 +849,15 @@ class MsimeLiteService : InputMethodService() {
 
     private fun performUndo() {
         if (engineReady && currentState.composing) {
-            runEngine { NativeEngine.command(EngineCommands.CANCEL) }
+            val exitTemp = tempEnglishActive
+            if (exitTemp) tempEnglishActive = false
+            runEngine {
+                val resp = NativeEngine.command(EngineCommands.CANCEL)
+                if (exitTemp && !resp.state.composing) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
+                resp
+            }
             return
         }
         val ic = currentInputConnection ?: return
@@ -867,6 +889,7 @@ class MsimeLiteService : InputMethodService() {
 
     private fun applySchemeSelection(scheme: String, shuangpinProfile: String, englishMode: Boolean) {
         userEnglishPreferred = englishMode
+        tempEnglishActive = false
         if (englishMode) {
             currentLayer = KeyboardLayer.ALPHA_EN
             lastAlphaLayer = KeyboardLayer.ALPHA_EN
@@ -923,6 +946,19 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
+    private fun readPrevCharBeforeComposing(ic: android.view.inputmethod.InputConnection): Char? {
+        val composingLen = if (hadComposingInEditor) lastComposingTextInEditor.length else 0
+        val before = runCatching { ic.getTextBeforeCursor(composingLen + 1, 0)?.toString() }.getOrNull()
+            ?: return null
+        if (composingLen == 0) return before.lastOrNull()
+        val stripped = if (before.endsWith(lastComposingTextInEditor)) {
+            before.dropLast(composingLen)
+        } else {
+            before
+        }
+        return stripped.lastOrNull()
+    }
+
     private fun commitTextSmart(
         rawText: String,
         allowAutoSpace: Boolean = true,
@@ -932,44 +968,47 @@ class MsimeLiteService : InputMethodService() {
         val ic = currentInputConnection ?: return
         if (rawText.isEmpty()) return
 
-        ic.beginBatchEdit()
-        try {
-            if (hadComposingInEditor) {
-                ic.setComposingText("", 1)
-                hadComposingInEditor = false
-            }
-            val prevChar = ic.getTextBeforeCursor(1, 0)?.lastOrNull()
+        // 在批量编辑外部读取光标前文字，避免 Compose/Gemini 在 batchEdit 内读到过期快照或中断事务
+        val prevChar = readPrevCharBeforeComposing(ic)
 
-            if (allowPairedAutoClose) {
-                val pair = findAutoClosePair(rawText, prevChar)
-                if (pair != null) {
-                    ic.commitText(pair.first, 1)
-                    ic.commitText(pair.second, 0)
-                    if (engineReady && (pair.first == "“" || pair.first == "‘")) {
-                        val openingAscii = if (pair.first == "“") '"' else '\''
-                        engineExecutor.execute {
-                            runCatching { NativeEngine.balancePairedPunctuation(openingAscii) }
-                        }
+        if (allowPairedAutoClose) {
+            val pair = findAutoClosePair(rawText, prevChar)
+            if (pair != null) {
+                runCatching { ic.beginBatchEdit() }
+                try {
+                    // commitText 会原子替换当前 composing 区域，禁止前置 setComposingText("", 1)
+                    runCatching { ic.commitText(pair.first, 1) }
+                    runCatching { ic.commitText(pair.second, 0) }
+                    hadComposingInEditor = false
+                    lastComposingTextInEditor = ""
+                } finally {
+                    runCatching { ic.endBatchEdit() }
+                }
+                if (engineReady && (pair.first == "“" || pair.first == "‘")) {
+                    val openingAscii = if (pair.first == "“") '"' else '\''
+                    engineExecutor.execute {
+                        runCatching { NativeEngine.balancePairedPunctuation(openingAscii) }
                     }
-                    return
                 }
+                return
             }
-
-            var out = rawText
-            if (allowAutoSpace && prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
-                if (needsCjkAsciiSpace(prevChar, rawText.first())) {
-                    out = " $rawText"
-                }
-            }
-            if (allowEnPunctSpace && currentLayer == KeyboardLayer.ALPHA_EN && prefs.enSpaceAfterPunct && !passwordField && !asciiPreferred) {
-                if (rawText.length == 1 && rawText[0] in charArrayOf(',', '.', '!', '?', ';', ':')) {
-                    out = "$out "
-                }
-            }
-            ic.commitText(out, 1)
-        } finally {
-            ic.endBatchEdit()
         }
+
+        var out = rawText
+        if (allowAutoSpace && prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
+            if (needsCjkAsciiSpace(prevChar, rawText.first())) {
+                out = " $rawText"
+            }
+        }
+        if (allowEnPunctSpace && currentLayer == KeyboardLayer.ALPHA_EN && prefs.enSpaceAfterPunct && !passwordField && !asciiPreferred) {
+            if (rawText.length == 1 && rawText[0] in charArrayOf(',', '.', '!', '?', ';', ':')) {
+                out = "$out "
+            }
+        }
+        // 单次 commitText 直接替换已有组字区并提交，不先清 composing，完全兼容 Jetpack Compose 与 Gemini 输入框
+        runCatching { ic.commitText(out, 1) }
+        hadComposingInEditor = false
+        lastComposingTextInEditor = ""
     }
 
     private fun maybeAutoCapitalizeEnglish() {
@@ -1185,6 +1224,7 @@ class MsimeLiteService : InputMethodService() {
         if (!numericField) {
             currentLayer = lastAlphaLayer
             shiftState = ShiftState.OFF
+            tempEnglishActive = false
             setOverlay(ActiveOverlay.NONE)
             if (engineReady) {
                 runEngine {
@@ -1207,7 +1247,22 @@ class MsimeLiteService : InputMethodService() {
         pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
         candidateBar?.setPinnedTools(pinnedTools)
 
-        val inputType = info?.inputType ?: 0
+        val nextPkg = info?.packageName.orEmpty()
+        val nextFieldId = info?.fieldId ?: 0
+        val nextInputType = info?.inputType ?: 0
+        val nextImeOpts = info?.imeOptions ?: 0
+        val sameEditorRestart = restarting &&
+            nextPkg == currentEditorPackage &&
+            nextFieldId == currentEditorFieldId &&
+            nextInputType == currentEditorInputType &&
+            nextImeOpts == currentEditorImeOptions
+
+        currentEditorPackage = nextPkg
+        currentEditorFieldId = nextFieldId
+        currentEditorInputType = nextInputType
+        currentEditorImeOptions = nextImeOpts
+
+        val inputType = nextInputType
         val variation = inputType and InputType.TYPE_MASK_VARIATION
         val cls = inputType and InputType.TYPE_MASK_CLASS
         val isNumberClass = cls == InputType.TYPE_CLASS_NUMBER
@@ -1249,19 +1304,47 @@ class MsimeLiteService : InputMethodService() {
             isNumberClass || isDateTimeClass -> KeyboardLayer.NUMPAD
             else -> lastAlphaLayer
         }
-        shiftState = ShiftState.OFF
-        lastIdleSpaceTimeMs = 0L
-        hadComposingInEditor = false
-        setOverlay(ActiveOverlay.NONE)
 
-        syncConfigIfChanged()
-        if (engineReady) {
-            runEngine {
-                NativeEngine.resetContext()
-                NativeEngine.setDedicatedEnglish(currentLayer == KeyboardLayer.ALPHA_EN)
+        // 同一输入框因布局/按钮变化触发 restartInput（如 Gemini / Compose 动态输入栏）时，若输入框内仍保留组字文本，保留当前引擎会话
+        val retainComposingAcrossRestart = sameEditorRestart && currentState.composing && !numericField && !passwordField && run {
+            val ic = currentInputConnection
+            val expected = lastComposingTextInEditor
+            if (ic != null && expected.isNotEmpty()) {
+                val before = runCatching { ic.getTextBeforeCursor(expected.length, 0)?.toString() }.getOrNull()
+                if (before == expected) {
+                    val selEnd = info?.initialSelEnd ?: -1
+                    if (selEnd >= expected.length && selEnd == info?.initialSelStart) {
+                        runCatching { ic.setComposingRegion(selEnd - expected.length, selEnd) }
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
             }
         }
-        maybeAutoCapitalizeEnglish()
+
+        if (!retainComposingAcrossRestart) {
+            shiftState = ShiftState.OFF
+            tempEnglishActive = false
+            lastIdleSpaceTimeMs = 0L
+            hadComposingInEditor = false
+            lastComposingTextInEditor = ""
+            setOverlay(ActiveOverlay.NONE)
+
+            syncConfigIfChanged()
+            if (engineReady) {
+                runEngine {
+                    NativeEngine.resetContext()
+                    NativeEngine.setDedicatedEnglish(currentLayer == KeyboardLayer.ALPHA_EN)
+                }
+            }
+            maybeAutoCapitalizeEnglish()
+        } else {
+            hadComposingInEditor = true
+            syncConfigIfChanged()
+        }
         refreshKeyboardRows()
         imeContainer?.let { ViewCompat.requestApplyInsets(it) }
     }
@@ -1288,6 +1371,8 @@ class MsimeLiteService : InputMethodService() {
         }
         currentState = EngineState()
         hadComposingInEditor = false
+        lastComposingTextInEditor = ""
+        tempEnglishActive = false
         shiftState = ShiftState.OFF
         lastIdleSpaceTimeMs = 0L
         candidateBar?.updateCandidates("", emptyList())
@@ -1369,24 +1454,63 @@ class MsimeLiteService : InputMethodService() {
 
     private fun applyEngineResponse(resp: EngineResponse) {
         val ic = currentInputConnection
-        if (!resp.commit.isNullOrEmpty() && ic != null) {
-            commitTextSmart(
-                rawText = resp.commit,
-                allowAutoSpace = true,
-                allowPairedAutoClose = false,
-                allowEnPunctSpace = false,
-            )
-        }
         val filteredCandidates = GlyphFilter.filterRenderable(resp.state.candidates)
         currentState = resp.state.copy(candidates = filteredCandidates)
+        val nextComposingText = if (currentState.composing) {
+            currentState.preedit.ifEmpty { currentState.editingText }
+        } else {
+            ""
+        }
+
         if (ic != null) {
-            if (currentState.composing) {
-                ic.setComposingText(currentState.preedit.ifEmpty { currentState.editingText }, 1)
+            val hasCommit = !resp.commit.isNullOrEmpty()
+            if (hasCommit && nextComposingText.isNotEmpty()) {
+                // 部分上屏并继续组字：合并为单次批量编辑，先 commitText 替换旧组字，再设置新组字
+                val prevChar = readPrevCharBeforeComposing(ic)
+                var out = resp.commit!!
+                if (prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
+                    if (needsCjkAsciiSpace(prevChar, out.first())) {
+                        out = " $out"
+                    }
+                }
+                runCatching { ic.beginBatchEdit() }
+                try {
+                    runCatching { ic.commitText(out, 1) }
+                    runCatching { ic.setComposingText(nextComposingText, 1) }
+                    hadComposingInEditor = true
+                    lastComposingTextInEditor = nextComposingText
+                } finally {
+                    runCatching { ic.endBatchEdit() }
+                }
+            } else if (hasCommit) {
+                commitTextSmart(
+                    rawText = resp.commit!!,
+                    allowAutoSpace = true,
+                    allowPairedAutoClose = false,
+                    allowEnPunctSpace = false,
+                )
+            } else if (nextComposingText.isNotEmpty()) {
+                runCatching { ic.setComposingText(nextComposingText, 1) }
                 hadComposingInEditor = true
+                lastComposingTextInEditor = nextComposingText
             } else if (hadComposingInEditor) {
-                ic.setComposingText("", 1)
-                ic.finishComposingText()
+                runCatching { ic.beginBatchEdit() }
+                try {
+                    runCatching { ic.setComposingText("", 1) }
+                    runCatching { ic.finishComposingText() }
+                } finally {
+                    runCatching { ic.endBatchEdit() }
+                }
                 hadComposingInEditor = false
+                lastComposingTextInEditor = ""
+            }
+        }
+        if (tempEnglishActive && !currentState.composing) {
+            tempEnglishActive = false
+            if (engineReady && currentLayer != KeyboardLayer.ALPHA_EN) {
+                engineExecutor.execute {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
             }
         }
         candidateBar?.updateCandidates(currentState.preedit, currentState.candidates)
@@ -1403,6 +1527,7 @@ class MsimeLiteService : InputMethodService() {
         setOverlay(ActiveOverlay.NONE)
         val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
         userEnglishPreferred = nextEn
+        tempEnglishActive = false
         currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shiftState = ShiftState.OFF
@@ -1416,7 +1541,15 @@ class MsimeLiteService : InputMethodService() {
     private fun handleBackspaceAction() {
         lastIdleSpaceTimeMs = 0L
         if (engineReady && currentState.composing) {
-            runEngine { NativeEngine.command(EngineCommands.BACKSPACE) }
+            val exitTemp = tempEnglishActive && currentState.editingText.length <= 1
+            if (exitTemp) tempEnglishActive = false
+            runEngine {
+                val resp = NativeEngine.command(EngineCommands.BACKSPACE)
+                if (exitTemp && !resp.state.composing) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
+                resp
+            }
         } else if (currentState.candidates.isNotEmpty()) {
             currentState = currentState.copy(candidates = emptyList())
             candidateBar?.updateCandidates("", emptyList())
@@ -1441,29 +1574,90 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
+    private fun handleCharKeyTap(ch: Char, touchX: Float, touchY: Float) {
+        if (passwordField || !engineReady) {
+            val out = if (shiftState != ShiftState.OFF) ch.uppercaseChar() else ch.lowercaseChar()
+            if (shiftState == ShiftState.SHIFT_ONCE) {
+                shiftState = ShiftState.OFF
+                refreshKeyboardRows()
+            }
+            currentInputConnection?.commitText(out.toString(), 1)
+            return
+        }
+
+        val isShifted = shiftState != ShiftState.OFF
+        val isEnglishLayer = currentLayer == KeyboardLayer.ALPHA_EN
+
+        // 1) 纯英文模式：无论是否按 Shift，全部送入英文组字以保留首字母大写与完整单词候选
+        if (isEnglishLayer) {
+            val letter = if (isShifted) ch.uppercaseChar() else ch.lowercaseChar()
+            if (shiftState == ShiftState.SHIFT_ONCE) {
+                shiftState = ShiftState.OFF
+                refreshKeyboardRows()
+            }
+            runEngine { NativeEngine.inputTouchChar(letter, false, touchX, touchY) }
+            return
+        }
+
+        // 2) 中文模式已在临时英文组字中：继续保留大小写送入英文组字（支持 GitHub / API 等）
+        if (tempEnglishActive) {
+            val letter = if (isShifted) ch.uppercaseChar() else ch.lowercaseChar()
+            if (shiftState == ShiftState.SHIFT_ONCE) {
+                shiftState = ShiftState.OFF
+                refreshKeyboardRows()
+            }
+            runEngine { NativeEngine.inputTouchChar(letter, false, touchX, touchY) }
+            return
+        }
+
+        // 3) 中文模式按下 Shift + 字母
+        if (isShifted) {
+            val upper = ch.uppercaseChar()
+            if (shiftState == ShiftState.SHIFT_ONCE) {
+                shiftState = ShiftState.OFF
+                refreshKeyboardRows()
+            }
+            if (prefs.shiftTempEnglish) {
+                tempEnglishActive = true
+                val hadChineseComposing = currentState.composing
+                engineExecutor.execute {
+                    val finishResp = if (hadChineseComposing) {
+                        runCatching { NativeEngine.finishComposition() }.getOrNull()
+                    } else {
+                        null
+                    }
+                    runCatching { NativeEngine.setDedicatedEnglish(true) }
+                    val nextResp = runCatching {
+                        NativeEngine.inputTouchChar(upper, false, touchX, touchY)
+                    }.getOrNull()
+                    mainHandler.post {
+                        if (finishResp != null && !finishResp.commit.isNullOrEmpty()) {
+                            commitTextSmart(finishResp.commit, allowAutoSpace = true)
+                        }
+                        if (nextResp != null) {
+                            applyEngineResponse(nextResp)
+                        }
+                    }
+                }
+            } else {
+                commitPendingAndThen {
+                    commitTextSmart(upper.toString(), allowAutoSpace = true)
+                }
+            }
+            return
+        }
+
+        // 4) 中文模式常规小写字母输入
+        val lower = ch.lowercaseChar()
+        runEngine { NativeEngine.inputTouchChar(lower, false, touchX, touchY) }
+    }
+
     private fun handleKeyTap(key: KeySpec, touchX: Float, touchY: Float) {
         if (key.action != KeyActionType.SPACE) {
             lastIdleSpaceTimeMs = 0L
         }
         when (key.action) {
-            KeyActionType.CHAR -> {
-                val ch = key.primaryChar
-                if (shiftState != ShiftState.OFF) {
-                    val upper = ch.uppercaseChar().toString()
-                    if (shiftState == ShiftState.SHIFT_ONCE) {
-                        shiftState = ShiftState.OFF
-                        refreshKeyboardRows()
-                    }
-                    commitPendingAndThen {
-                        commitTextSmart(upper, allowAutoSpace = true)
-                    }
-                } else if (passwordField || !engineReady) {
-                    currentInputConnection?.commitText(ch.toString(), 1)
-                } else {
-                    val lower = ch.lowercaseChar()
-                    runEngine { NativeEngine.inputTouchChar(lower, false, touchX, touchY) }
-                }
-            }
+            KeyActionType.CHAR -> handleCharKeyTap(key.primaryChar, touchX, touchY)
 
             KeyActionType.SHIFT -> {
                 val now = SystemClock.uptimeMillis()
@@ -1522,6 +1716,8 @@ class MsimeLiteService : InputMethodService() {
                 if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
                     commitTextSmart(".", allowAutoSpace = false, allowEnPunctSpace = true)
                     maybeAutoCapitalizeEnglish()
+                } else if (tempEnglishActive) {
+                    commitTempEnglishThenPunctuation('.')
                 } else {
                     runEngine { NativeEngine.inputPunctuation('.') }
                 }
@@ -1531,7 +1727,15 @@ class MsimeLiteService : InputMethodService() {
 
             KeyActionType.ENTER -> {
                 if (engineReady && currentState.composing) {
-                    runEngine { NativeEngine.command(EngineCommands.COMMIT_RAW) }
+                    val exitTemp = tempEnglishActive
+                    if (exitTemp) tempEnglishActive = false
+                    runEngine {
+                        val resp = NativeEngine.command(EngineCommands.COMMIT_RAW)
+                        if (exitTemp && !resp.state.composing) {
+                            runCatching { NativeEngine.setDedicatedEnglish(false) }
+                        }
+                        resp
+                    }
                 } else {
                     performEnterAction()
                     maybeAutoCapitalizeEnglish()
@@ -1566,7 +1770,15 @@ class MsimeLiteService : InputMethodService() {
     private fun handleSpaceTap() {
         if (engineReady && currentState.composing) {
             lastIdleSpaceTimeMs = 0L
-            runEngine { NativeEngine.command(EngineCommands.COMMIT_CANDIDATE) }
+            val exitTemp = tempEnglishActive
+            if (exitTemp) tempEnglishActive = false
+            runEngine {
+                val resp = NativeEngine.command(EngineCommands.COMMIT_CANDIDATE)
+                if (exitTemp && !resp.state.composing) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
+                resp
+            }
             return
         }
         val ic = currentInputConnection ?: return
@@ -1591,9 +1803,30 @@ class MsimeLiteService : InputMethodService() {
         maybeAutoCapitalizeEnglish()
     }
 
+    private fun commitTempEnglishThenPunctuation(punct: Char) {
+        tempEnglishActive = false
+        engineExecutor.execute {
+            val finishResp = runCatching { NativeEngine.finishComposition() }.getOrNull()
+            runCatching { NativeEngine.setDedicatedEnglish(false) }
+            val punctResp = runCatching { NativeEngine.inputPunctuation(punct) }.getOrNull()
+            mainHandler.post {
+                if (finishResp != null && !finishResp.commit.isNullOrEmpty()) {
+                    commitTextSmart(finishResp.commit, allowAutoSpace = true)
+                }
+                if (punctResp != null) {
+                    applyEngineResponse(punctResp)
+                }
+            }
+        }
+    }
+
     private fun handleCommaTap() {
         if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
             commitTextSmart(",", allowAutoSpace = false, allowEnPunctSpace = true)
+            return
+        }
+        if (tempEnglishActive) {
+            commitTempEnglishThenPunctuation(',')
             return
         }
         val shouldNarrow = currentState.composing &&
@@ -1611,7 +1844,11 @@ class MsimeLiteService : InputMethodService() {
 
     private fun handleKeyLongPress(key: KeySpec) {
         if (key.action == KeyActionType.COMMA && currentLayer == KeyboardLayer.ALPHA_ZH && engineReady) {
-            runEngine { NativeEngine.inputPunctuation(',') }
+            if (tempEnglishActive) {
+                commitTempEnglishThenPunctuation(',')
+            } else {
+                runEngine { NativeEngine.inputPunctuation(',') }
+            }
             return
         }
         val text = key.longPressText
@@ -1649,7 +1886,15 @@ class MsimeLiteService : InputMethodService() {
     private fun handleBackspaceSwipeLeft() {
         lastIdleSpaceTimeMs = 0L
         if (engineReady && currentState.composing) {
-            runEngine { NativeEngine.command(EngineCommands.CANCEL) }
+            val exitTemp = tempEnglishActive
+            if (exitTemp) tempEnglishActive = false
+            runEngine {
+                val resp = NativeEngine.command(EngineCommands.CANCEL)
+                if (exitTemp && !resp.state.composing) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
+                resp
+            }
             return
         }
         if (currentState.candidates.isNotEmpty()) {
@@ -1671,7 +1916,15 @@ class MsimeLiteService : InputMethodService() {
     private fun selectCandidate(index: Int) {
         if (!engineReady) return
         setOverlay(ActiveOverlay.NONE)
-        runEngine { NativeEngine.selectCandidate(index) }
+        val exitTemp = tempEnglishActive
+        if (exitTemp) tempEnglishActive = false
+        runEngine {
+            val resp = NativeEngine.selectCandidate(index)
+            if (exitTemp && !resp.state.composing) {
+                runCatching { NativeEngine.setDedicatedEnglish(false) }
+            }
+            resp
+        }
     }
 
     private fun selectCandidateFirstChar(index: Int) {
@@ -1682,14 +1935,27 @@ class MsimeLiteService : InputMethodService() {
 
     private fun commitPendingBeforeAction() {
         if (engineReady && currentState.composing) {
-            runEngine { NativeEngine.finishComposition() }
+            val exitTemp = tempEnglishActive
+            if (exitTemp) tempEnglishActive = false
+            runEngine {
+                val resp = NativeEngine.finishComposition()
+                if (exitTemp && !resp.state.composing) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
+                resp
+            }
         }
     }
 
     private fun commitPendingAndThen(afterCommit: () -> Unit) {
         if (engineReady && currentState.composing) {
+            val exitTemp = tempEnglishActive
+            if (exitTemp) tempEnglishActive = false
             engineExecutor.execute {
                 val resp = runCatching { NativeEngine.finishComposition() }.getOrNull()
+                if (exitTemp) {
+                    runCatching { NativeEngine.setDedicatedEnglish(false) }
+                }
                 mainHandler.post {
                     if (resp != null) applyEngineResponse(resp)
                     afterCommit()

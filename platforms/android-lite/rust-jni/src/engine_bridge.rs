@@ -16,6 +16,30 @@ use msime_engine::{
 use serde::{Deserialize, Serialize};
 
 const MAX_CANDIDATES: usize = 120;
+const RAW_CANDIDATE_INDEX: usize = 999_999;
+
+/// 按用户已输入的英文大小写形式同步调整英文候选词大小写：
+/// - 全小写输入：保留词典原始形式（如 iPhone、Google、hello）
+/// - 长度 > 1 且全大写（如 API、USB）：候选词全大写
+/// - 含大写且候选词以输入前缀开头（忽略大小写）：保留用户精确大小写前缀（如 GitH -> GitHub、Hello -> Hello）
+/// - 首字母大写且前缀未直接对齐（如纠错候选）：首字母大写
+fn apply_dedicated_english_case(raw: &str, word: &mut String) {
+    if raw.is_empty() || !raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        return;
+    }
+    if raw.len() > 1 && raw.bytes().all(|b| b.is_ascii_uppercase()) {
+        word.make_ascii_uppercase();
+    } else if word.len() >= raw.len()
+        && word.is_char_boundary(raw.len())
+        && word[..raw.len()].eq_ignore_ascii_case(raw)
+    {
+        word.replace_range(..raw.len(), raw);
+    } else if raw.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+        if let Some(first) = word.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,16 +382,61 @@ impl EngineManager {
                 } else {
                     String::new()
                 };
+                let mut word = item.word.to_string();
+                if dedicated_en {
+                    apply_dedicated_english_case(&snap.editing_text, &mut word);
+                }
                 Some(Row {
                     dto: CandidateDto {
                         index: idx,
-                        word: item.word.to_string(),
+                        word,
                         annotation: ann,
                     },
                     source,
                 })
             })
             .collect();
+
+        if dedicated_en && !snap.editing_text.is_empty() {
+            let typed = snap.editing_text.as_str();
+            let exact_pos = rows
+                .iter()
+                .position(|r| r.dto.word.eq_ignore_ascii_case(typed));
+            if typed.len() == 1 {
+                // 单字母（如 Shift+X 后直接按空格）：保证精确字母排在第 1 位
+                if let Some(pos) = exact_pos {
+                    let mut exact = rows.remove(pos);
+                    exact.dto.word = typed.to_owned();
+                    rows.insert(0, exact);
+                } else {
+                    rows.insert(
+                        0,
+                        Row {
+                            dto: CandidateDto {
+                                index: RAW_CANDIDATE_INDEX,
+                                word: typed.to_owned(),
+                                annotation: String::new(),
+                            },
+                            source: CandidateSource::Generated,
+                        },
+                    );
+                }
+            } else if exact_pos.is_none() {
+                // 词典未精确命中当前输入（如 Gbo / Msime）时，在第 2 位保留原样可点击项
+                let insert_at = if rows.is_empty() { 0 } else { 1 };
+                rows.insert(
+                    insert_at,
+                    Row {
+                        dto: CandidateDto {
+                            index: RAW_CANDIDATE_INDEX,
+                            word: typed.to_owned(),
+                            annotation: String::new(),
+                        },
+                        source: CandidateSource::Generated,
+                    },
+                );
+            }
+        }
 
         if !dedicated_en && !rows.is_empty() {
             // Rule 1: In Chinese mode, always keep the best Chinese candidate at slot #1 (index 0).
@@ -695,17 +764,30 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        let res = if cmd == Command::CommitCandidate {
+        let (was_dedicated_en, raw_typed) = {
+            let snap = active.session.display_snapshot();
+            (snap.dedicated_english, snap.editing_text)
+        };
+        let mut res = if cmd == Command::CommitCandidate {
             let snap = active.session.display_snapshot();
             let displayed = Self::display_candidates(&snap, &active.config);
             if let Some(first) = displayed.first() {
-                active.session.select(first.index)
+                if first.index == RAW_CANDIDATE_INDEX {
+                    active.session.command(Command::CommitRaw)
+                } else {
+                    active.session.select(first.index)
+                }
             } else {
                 active.session.command(cmd)
             }
         } else {
             active.session.command(cmd)
         };
+        if was_dedicated_en {
+            if let Some(ref mut commit) = res.commit {
+                apply_dedicated_english_case(&raw_typed, commit);
+            }
+        }
         Self::from_key_result(&active.session, res, &active.config)
     }
 
@@ -717,7 +799,20 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        let res = active.session.select(index);
+        let (was_dedicated_en, raw_typed) = {
+            let snap = active.session.display_snapshot();
+            (snap.dedicated_english, snap.editing_text)
+        };
+        let mut res = if index == RAW_CANDIDATE_INDEX {
+            active.session.command(Command::CommitRaw)
+        } else {
+            active.session.select(index)
+        };
+        if was_dedicated_en {
+            if let Some(ref mut commit) = res.commit {
+                apply_dedicated_english_case(&raw_typed, commit);
+            }
+        }
         Self::from_key_result(&active.session, res, &active.config)
     }
 
@@ -746,7 +841,16 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        let res = active.session.finish(0);
+        let (was_dedicated_en, raw_typed) = {
+            let snap = active.session.display_snapshot();
+            (snap.dedicated_english, snap.editing_text)
+        };
+        let mut res = active.session.finish(0);
+        if was_dedicated_en {
+            if let Some(ref mut commit) = res.commit {
+                apply_dedicated_english_case(&raw_typed, commit);
+            }
+        }
         Self::from_key_result(&active.session, res, &active.config)
     }
 
@@ -904,6 +1008,29 @@ impl EngineManager {
 mod smoke_tests {
     use super::*;
 
+    #[test]
+    fn dedicated_english_case_alignment() {
+        let mut w = "google".to_owned();
+        apply_dedicated_english_case("G", &mut w);
+        assert_eq!(w, "Google");
+
+        let mut w = "google".to_owned();
+        apply_dedicated_english_case("Goog", &mut w);
+        assert_eq!(w, "Google");
+
+        let mut w = "github".to_owned();
+        apply_dedicated_english_case("GitH", &mut w);
+        assert_eq!(w, "GitHub");
+
+        let mut w = "apis".to_owned();
+        apply_dedicated_english_case("API", &mut w);
+        assert_eq!(w, "APIS");
+
+        let mut w = "iPhone".to_owned();
+        apply_dedicated_english_case("iphone", &mut w);
+        assert_eq!(w, "iPhone");
+    }
+
     /// Runs only when `MSIME_SMOKE_DICT_DIR` is provided (used by CI's weekly upstream
     /// dictionary sync workflow to prove the current Rust engine cleanly opens and queries
     /// newly released upstream dictionaries before committing them).
@@ -1012,6 +1139,57 @@ mod smoke_tests {
             "Expected Chinese #1 and 'he' #2 for 'he' with englishMinLen=2, got: {:?}",
             last.state.candidates
         );
+
+        // Verify dedicated/temporary English case alignment:
+        // 1) 'Hell' -> capitalized 'Hello' candidate & commit
+        mgr.command(3);
+        assert!(mgr.set_dedicated_english(true).ok);
+        for ch in b"Hell" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "Hello"),
+            "Expected capitalized 'Hello' in dedicated English candidates for 'Hell', got: {:?}",
+            last.state.candidates
+        );
+        let hello_idx = last
+            .state
+            .candidates
+            .iter()
+            .find(|c| c.word == "Hello")
+            .unwrap()
+            .index;
+        let committed = mgr.select_candidate(hello_idx);
+        assert_eq!(committed.commit.as_deref(), Some("Hello"));
+
+        // 2) Single uppercase letter 'X' -> slot #1 is 'X', Space commits 'X'
+        last = mgr.input_char(b'X', false);
+        assert_eq!(
+            last.state.candidates.first().map(|c| c.word.as_str()),
+            Some("X"),
+            "Expected single letter 'X' at #1, got: {:?}",
+            last.state.candidates
+        );
+        let committed_x = mgr.command(1); // CommitCandidate
+        assert_eq!(committed_x.commit.as_deref(), Some("X"));
+
+        // 3) All-caps 'HELLO' -> uppercased candidate & commit
+        for ch in b"HELLO" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state
+                .candidates
+                .first()
+                .is_some_and(|c| c.word == "HELLO"),
+            "Expected uppercase 'HELLO' at #1 for 'HELLO', got: {:?}",
+            last.state.candidates
+        );
+        let committed_upper = mgr.command(1);
+        assert_eq!(committed_upper.commit.as_deref(), Some("HELLO"));
+        assert!(mgr.set_dedicated_english(false).ok);
 
         mgr.shutdown();
         let _ = fs::remove_dir_all(&tmp_root);

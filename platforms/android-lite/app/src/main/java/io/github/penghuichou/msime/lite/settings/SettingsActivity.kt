@@ -356,6 +356,10 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.mixedEnglish = it
             })
             box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("中文下按 Shift 临时输入英文", "按大写键直接进入英文单词候选，上屏后自动回到中文", prefs.shiftTempEnglish) {
+                prefs.shiftTempEnglish = it
+            })
+            box.addView(buildHairlineDivider())
             box.addView(buildSliderRow("英文候选触发字母数", 2f, 6f, prefs.englishMinLen.toFloat(), 1f) { v ->
                 prefs.englishMinLen = v.toInt()
             })

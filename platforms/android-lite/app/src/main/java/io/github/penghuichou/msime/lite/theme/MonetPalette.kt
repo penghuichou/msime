@@ -329,23 +329,24 @@ data class MonetPalette(
                 if (isDark) Color.parseColor("#AEB4BE") else Color.parseColor("#5E636B")
             )
 
+            // 深色动态色对齐 Pixel Gboard 灰黑层级（约 Tone 13-14），避免混入 surfaceLowest 变成纯黑
             val kbBg = if (isDark) {
-                ColorUtils.blendARGB(surfaceLowest, surfaceContainerLow, 0.55f)
+                ColorUtils.blendARGB(surfaceContainer, surfaceHigh, 0.14f)
             } else {
                 surfaceContainer
             }
             val keyNormal = if (isDark) {
-                ColorUtils.blendARGB(surfaceHigh, surfaceHighest, 0.42f)
+                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.06f)
             } else {
                 surfaceLowest
             }
             val keyNormalPressed = if (isDark) {
-                ColorUtils.blendARGB(surfaceHighest, onSurface, 0.20f)
+                ColorUtils.blendARGB(keyNormal, onSurface, 0.18f)
             } else {
                 ColorUtils.blendARGB(surfaceLowest, primary, 0.14f)
             }
             val keyFn = if (isDark) {
-                ColorUtils.blendARGB(surfaceContainer, secondaryContainer, 0.42f)
+                ColorUtils.blendARGB(surfaceHigh, secondaryContainer, 0.36f)
             } else {
                 secondaryContainer
             }
@@ -359,7 +360,7 @@ data class MonetPalette(
             val keyPillPressed = ColorUtils.blendARGB(keyPill, onSecondaryContainer, 0.18f)
 
             val keyEnter = if (isDark) {
-                ColorUtils.blendARGB(surfaceHighest, primaryContainer, 0.55f)
+                ColorUtils.blendARGB(surfaceHighest, primaryContainer, 0.58f)
             } else {
                 primaryContainer
             }

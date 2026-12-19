@@ -92,8 +92,8 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
     private val leftActionBtn = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_INSIDE
-        setImageResource(R.drawable.ic_toolbar_grid)
-        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setImageResource(R.drawable.ic_toolbar_logo)
+        setPadding(dp(7), dp(7), dp(7), dp(7))
         setOnClickListener { listener?.onLeftActionClick() }
     }
 
@@ -309,13 +309,15 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
     private fun styleLeftButton() {
         when (leftButtonMode) {
             LeftButtonMode.MENU -> {
-                leftActionBtn.setImageResource(R.drawable.ic_toolbar_grid)
+                leftActionBtn.setImageResource(R.drawable.ic_toolbar_logo)
+                leftActionBtn.setPadding(dp(7), dp(7), dp(7), dp(7))
                 leftActionBtn.background = null
                 leftActionBtn.setColorFilter(palette.toolbarIcon)
             }
 
             LeftButtonMode.CLOSE -> {
                 leftActionBtn.setImageResource(R.drawable.ic_toolbar_close)
+                leftActionBtn.setPadding(dp(8), dp(8), dp(8), dp(8))
                 leftActionBtn.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(palette.keyFnBg)
@@ -325,6 +327,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
             LeftButtonMode.DONE_EDIT -> {
                 leftActionBtn.setImageResource(R.drawable.ic_toolbar_check)
+                leftActionBtn.setPadding(dp(8), dp(8), dp(8), dp(8))
                 leftActionBtn.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(palette.chipActiveBg)

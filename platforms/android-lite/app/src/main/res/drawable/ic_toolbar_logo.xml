@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- 工具栏品牌功能键图标：等比缩放自 Concept C 单色键帽 Logo（圆角键帽 + m + I 光标） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M6.2,2.5 L17.8,2.5 C19.84,2.5 21.5,4.16 21.5,6.2 L21.5,17.8 C21.5,19.84 19.84,21.5 17.8,21.5 L6.2,21.5 C4.16,21.5 2.5,19.84 2.5,17.8 L2.5,6.2 C2.5,4.16 4.16,2.5 6.2,2.5 Z"
+        android:strokeWidth="1.65"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+
+    <!-- 极简几何小写 m -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M6.26,9.32 L6.26,14.68 M6.26,10.97 C6.26,9.69 7.13,9.11 8.12,9.11 C9.07,9.11 9.77,9.77 9.77,10.97 L9.77,14.68 M9.77,10.97 C9.77,9.69 10.64,9.11 11.63,9.11 C12.58,9.11 13.28,9.77 13.28,10.97 L13.28,14.68"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- 输入光标 I -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M16.58,7.66 L16.58,16.34 M15.35,7.66 L17.82,7.66 M15.35,16.34 L17.82,16.34"
+        android:strokeWidth="1.45"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
