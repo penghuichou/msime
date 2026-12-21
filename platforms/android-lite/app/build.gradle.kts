@@ -12,7 +12,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = (findProperty("msimeLiteVersionCode") as String?)?.toIntOrNull() ?: 2
-        versionName = (findProperty("msimeLiteVersionName") as String?) ?: "0.9.3"
+        versionName = (findProperty("msimeLiteVersionName") as String?) ?: "0.9.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

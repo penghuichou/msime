@@ -360,6 +360,10 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.shiftTempEnglish = it
             })
             box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("中英混合词与整句混输", "全小写直出 C盘、UP主、B站、docker容器 等词（默认不抢首位，选满词频自动前移）", prefs.mixedCjkEnglish) {
+                prefs.mixedCjkEnglish = it
+            })
+            box.addView(buildHairlineDivider())
             box.addView(buildSliderRow("英文候选触发字母数", 2f, 6f, prefs.englishMinLen.toFloat(), 1f) { v ->
                 prefs.englishMinLen = v.toInt()
             })

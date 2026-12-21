@@ -6,7 +6,6 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -54,14 +53,14 @@ class SchemeSwitcherPanelView(
         }
     }
 
-    private val schemeGrid = GridLayout(context).apply {
-        columnCount = 2
+    private val schemeRowsContainer = LinearLayout(context).apply {
+        orientation = VERTICAL
     }
 
     private val systemImeBtn = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
-        setPadding(dp(16), dp(12), dp(16), dp(12))
+        setPadding(dp(16), dp(8), dp(16), dp(8))
         isClickable = true
         isFocusable = true
         setOnClickListener {
@@ -82,24 +81,24 @@ class SchemeSwitcherPanelView(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(14), dp(8), dp(14), dp(12))
+        setPadding(dp(14), dp(6), dp(14), dp(8))
 
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, 0, dp(10))
+            setPadding(dp(2), 0, 0, dp(6))
         }
         header.addView(titleView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         header.addView(closeBtn, LayoutParams(dp(34), dp(34)))
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        addView(schemeGrid, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(schemeRowsContainer, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        systemImeBtn.addView(systemImeIcon, LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) })
+        systemImeBtn.addView(systemImeIcon, LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(8) })
         systemImeBtn.addView(systemImeLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(
             systemImeBtn,
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(8) }
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(6) }
         )
 
         applyPalette(palette)
@@ -117,7 +116,7 @@ class SchemeSwitcherPanelView(
             setColor(newPalette.keyFnBg)
         }
         systemImeBtn.background = GradientDrawable().apply {
-            cornerRadius = 23f * density
+            cornerRadius = 21f * density
             setColor(newPalette.keyFnBg)
         }
         systemImeIcon.setColorFilter(newPalette.keyText)
@@ -131,7 +130,7 @@ class SchemeSwitcherPanelView(
     }
 
     private fun renderSchemes() {
-        schemeGrid.removeAllViews()
+        schemeRowsContainer.removeAllViews()
         val isXiaohe = !englishMode && prefs.scheme == LitePrefs.SCHEME_SHUANGPIN && prefs.shuangpinProfile == LitePrefs.PROFILE_XIAOHE
         val isZrm = !englishMode && prefs.scheme == LitePrefs.SCHEME_SHUANGPIN && prefs.shuangpinProfile == LitePrefs.PROFILE_ZIRANMA
         val isQuanpin = !englishMode && prefs.scheme == LitePrefs.SCHEME_QUANPIN
@@ -143,29 +142,38 @@ class SchemeSwitcherPanelView(
             Triple("English", englishMode) { listener?.onSelectScheme(prefs.scheme, prefs.shuangpinProfile, true) },
         )
 
-        for ((label, active, onClick) in items) {
-            val pill = TextView(context).apply {
-                text = if (active) "✓  $label" else label
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(if (active) palette.chipActiveFg else palette.keyText)
-                background = GradientDrawable().apply {
-                    cornerRadius = 22f * density
-                    setColor(if (active) palette.chipActiveBg else palette.keyNormalBg)
-                }
-                setOnClickListener {
-                    feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
-                    onClick()
-                }
+        // 使用两行等权 LinearLayout 自适应剩余高度，任意键盘高度比例（80%-130%）下均不裁切底边
+        for (rowItems in items.chunked(2)) {
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            val lp = GridLayout.LayoutParams().apply {
-                width = 0
-                height = dp(52)
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(5), dp(5), dp(5), dp(5))
+            for ((colIdx, item) in rowItems.withIndex()) {
+                val (label, active, onClick) = item
+                val pill = TextView(context).apply {
+                    text = if (active) "✓  $label" else label
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(if (active) palette.chipActiveFg else palette.keyText)
+                    background = GradientDrawable().apply {
+                        cornerRadius = 20f * density
+                        setColor(if (active) palette.chipActiveBg else palette.keyNormalBg)
+                    }
+                    setOnClickListener {
+                        feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                        onClick()
+                    }
+                }
+                val lp = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginStart = if (colIdx == 0) 0 else dp(4)
+                    marginEnd = if (colIdx == 0) dp(4) else 0
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
+                }
+                row.addView(pill, lp)
             }
-            schemeGrid.addView(pill, lp)
+            schemeRowsContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         }
     }
 }

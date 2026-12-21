@@ -4,6 +4,7 @@
 #![allow(non_snake_case)]
 
 pub mod engine_bridge;
+pub mod mixed_lexicon;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring, JNI_TRUE};

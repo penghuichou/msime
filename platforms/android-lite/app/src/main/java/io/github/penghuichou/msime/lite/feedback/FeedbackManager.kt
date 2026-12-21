@@ -165,23 +165,51 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
     }
 
     private fun loadSynthesizedSounds() {
-        val dir = File(appContext.cacheDir, "msime_key_clicks_v2").apply { mkdirs() }
+        runCatching { File(appContext.cacheDir, "msime_key_clicks_v2").deleteRecursively() }
+        val dir = File(appContext.cacheDir, "msime_key_clicks_v3").apply { mkdirs() }
         val specs = mapOf(
             KeyZone.LETTER to Triple(1180.0, 420.0, 12),
             KeyZone.SPACE to Triple(760.0, 260.0, 16),
-            KeyZone.BACKSPACE to Triple(920.0, 310.0, 14),
+            KeyZone.BACKSPACE to Triple(1960.0, 960.0, 10),
             KeyZone.ENTER to Triple(1380.0, 520.0, 16),
         )
         runCatching {
             for ((zone, spec) in specs) {
                 val wavFile = File(dir, "click_${zone.name.lowercase()}.wav")
                 if (!wavFile.isFile || wavFile.length() < 64) {
-                    writeClickWav(wavFile, spec.first, spec.second, spec.third)
+                    if (zone == KeyZone.BACKSPACE) {
+                        writeCrispBackspaceWav(wavFile, spec.first, spec.second, spec.third)
+                    } else {
+                        writeClickWav(wavFile, spec.first, spec.second, spec.third)
+                    }
                 }
                 soundIds[zone] = soundPool.load(wavFile.absolutePath, 1)
             }
             soundsReady = true
         }
+    }
+
+    /** 对齐 Gboard 删除键清脆高音短促点击声（快起音 + 高频谐波 + 迅速衰减） */
+    private fun writeCrispBackspaceWav(file: File, highHz: Double, midHz: Double, durationMs: Int) {
+        val sampleRate = 44100
+        val numSamples = (sampleRate * durationMs) / 1000
+        val pcm = ByteArray(numSamples * 2)
+        for (i in 0 until numSamples) {
+            val t = i.toDouble() / sampleRate
+            val attack = (i / 8.0).coerceAtMost(1.0)
+            val envSnap = exp(-t * 920.0)
+            val envHigh = exp(-t * 580.0)
+            val envMid = exp(-t * 380.0)
+            val wave = (
+                0.58 * envHigh * sin(2.0 * PI * highHz * t) +
+                    0.28 * envMid * sin(2.0 * PI * midHz * t) +
+                    0.14 * envSnap * sin(2.0 * PI * 3350.0 * t)
+                ) * attack
+            val sample = (wave * 25500.0).toInt().coerceIn(-32767, 32767)
+            pcm[i * 2] = (sample and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+        }
+        writeWavFile(file, sampleRate, pcm)
     }
 
     private fun writeClickWav(file: File, highHz: Double, lowHz: Double, durationMs: Int) {
@@ -201,7 +229,10 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
             pcm[i * 2] = (sample and 0xFF).toByte()
             pcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
         }
+        writeWavFile(file, sampleRate, pcm)
+    }
 
+    private fun writeWavFile(file: File, sampleRate: Int, pcm: ByteArray) {
         val dataSize = pcm.size
         val fileSize = 36 + dataSize
         FileOutputStream(file).use { out ->

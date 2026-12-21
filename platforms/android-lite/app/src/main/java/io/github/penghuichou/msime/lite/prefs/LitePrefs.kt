@@ -140,6 +140,14 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    /** 中英混合词与护栏版中英整句混输（如 C盘 / UP主 / docker容器，默认开） */
+    var mixedCjkEnglish: Boolean
+        get() = prefs.getBoolean(KEY_MIXED_CJK_ENGLISH, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MIXED_CJK_ENGLISH, value).apply()
+            bumpConfigVersion()
+        }
+
     /** Minimum letters before mixed English candidates appear in Chinese mode (2..6, default 3) */
     var englishMinLen: Int
         get() = prefs.getInt(KEY_ENGLISH_MIN_LEN, 3).coerceIn(2, 6)
@@ -608,6 +616,7 @@ class LitePrefs(context: Context) {
         put("shuangpinPreeditRaw", shuangpinPreeditRaw)
         put("mixedEmoji", mixedEmoji)
         put("mixedEnglish", mixedEnglish)
+        put("mixedCjkEnglish", mixedCjkEnglish)
         put("englishMinLen", englishMinLen)
         put("frequencyMode", frequencyMode)
         put("frequencyTriggerCount", frequencyTriggerCount)
@@ -675,6 +684,7 @@ class LitePrefs(context: Context) {
         private const val KEY_LEARNING = "learning"
         private const val KEY_MIXED_EMOJI = "mixed_emoji"
         private const val KEY_MIXED_ENGLISH = "mixed_english"
+        private const val KEY_MIXED_CJK_ENGLISH = "mixed_cjk_english"
         private const val KEY_ENGLISH_MIN_LEN = "english_min_len"
         private const val KEY_FREQUENCY_MODE = "frequency_mode"
         private const val KEY_FREQUENCY_TRIGGER_COUNT = "frequency_trigger_count"

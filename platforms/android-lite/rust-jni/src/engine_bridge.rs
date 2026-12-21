@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use msime_engine::multilingual::Language;
 use msime_engine::touch::KeyGeometry;
 use msime_engine::{
     prepare_runtime_paths_for, request_autocorrect_mask_with_missing_extra, CandidateEdge,
@@ -14,6 +15,8 @@ use msime_engine::{
     ShuangpinHelpcodeModes, ShuangpinProfileKind,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::mixed_lexicon::{MixedLexiconStore, MIXED_LEXICON_INDEX_BASE};
 
 const MAX_CANDIDATES: usize = 120;
 const RAW_CANDIDATE_INDEX: usize = 999_999;
@@ -86,6 +89,9 @@ pub struct LiteConfig {
     /// Show matching English word candidates in Chinese schemes (kept at slot #2 after Chinese #1)
     #[serde(default = "default_true")]
     pub mixed_english: bool,
+    /// Enable guarded Chinese-English mixed words & multilingual sentence mixing (e.g. C盘 / UP主 / docker容器)
+    #[serde(default = "default_true")]
+    pub mixed_cjk_english: bool,
     /// Minimum number of letters typed before mixed English candidates appear (2..=6)
     #[serde(default = "default_english_min_len")]
     pub english_min_len: usize,
@@ -155,6 +161,7 @@ impl Default for LiteConfig {
             shuangpin_preedit_raw: true,
             mixed_emoji: true,
             mixed_english: true,
+            mixed_cjk_english: true,
             english_min_len: default_english_min_len(),
             frequency_mode: default_frequency_mode(),
             frequency_trigger_count: default_frequency_trigger(),
@@ -231,6 +238,7 @@ struct ActiveEngine {
     content_id: String,
     config: LiteConfig,
     geometry: Option<Arc<KeyGeometry>>,
+    mixed_lexicon: MixedLexiconStore,
 }
 
 pub struct EngineManager {
@@ -311,8 +319,8 @@ impl EngineManager {
         } else {
             0
         };
-        // Mixed Emoji & English candidates in Chinese mode
-        opts.mixed_candidates = cfg.mixed_emoji || cfg.mixed_english;
+        // Mixed Emoji, English & guarded CJK-English multilingual sentence decoding in Chinese mode
+        opts.mixed_candidates = cfg.mixed_emoji || cfg.mixed_english || cfg.mixed_cjk_english;
         opts.english = EnglishInputOptions {
             mixed_candidates: cfg.mixed_english,
             minimum_prefix: cfg.english_min_len.clamp(1, 8),
@@ -322,6 +330,11 @@ impl EngineManager {
             emoji_candidates: cfg.mixed_emoji,
             kaomoji_candidates: false,
             symbol_candidates: false,
+        };
+        opts.multilingual_languages = if cfg.mixed_cjk_english {
+            vec![Language::Chinese, Language::English]
+        } else {
+            Vec::new()
         };
 
         // Keep word lattice sentence decoding enabled, but disable heavy neural models.
@@ -335,9 +348,34 @@ impl EngineManager {
         opts
     }
 
+    /// 护栏：当整串本身能合法拼出纯中文（如双拼 `gojx`=国家、`isxn`=重新、`ifmo`=沉默）时，
+    /// 过滤掉仅包含 2 字母全小写英文段的多语言混输行（如 `go家`、`is新`、`if默`），防止干扰双拼 4 码重码位。
+    fn is_noisy_short_multilingual(snap: &msime_engine::SessionSnapshot) -> bool {
+        let Some(conv) = snap.multilingual_conversion.as_ref() else {
+            return false;
+        };
+        if !conv.chinese_complete {
+            return false;
+        }
+        let mut saw_english = false;
+        for seg in &conv.segments {
+            if seg.language != Language::English {
+                continue;
+            }
+            saw_english = true;
+            let typed = snap.editing_text.get(seg.input.clone()).unwrap_or_default();
+            let has_upper = typed.bytes().any(|b| b.is_ascii_uppercase());
+            if seg.input.len() >= 3 || has_upper {
+                return false;
+            }
+        }
+        saw_english
+    }
+
     fn display_candidates(
         snap: &msime_engine::SessionSnapshot,
         cfg: &LiteConfig,
+        mixed_lexicon: &MixedLexiconStore,
     ) -> Vec<CandidateDto> {
         let dedicated_en = snap.dedicated_english;
         let raw_letters: String = snap
@@ -348,6 +386,7 @@ impl EngineManager {
             .collect();
         let min_en_len = cfg.english_min_len.clamp(1, 8);
         let allow_english = dedicated_en || (cfg.mixed_english && raw_letters.len() >= min_en_len);
+        let drop_noisy_multilingual = !dedicated_en && Self::is_noisy_short_multilingual(snap);
 
         struct Row {
             dto: CandidateDto,
@@ -370,10 +409,18 @@ impl EngineManager {
                 if !dedicated_en && source == CandidateSource::Emoji && !cfg.mixed_emoji {
                     return None;
                 }
+                if !dedicated_en
+                    && source == CandidateSource::Multilingual
+                    && (!cfg.mixed_cjk_english || drop_noisy_multilingual)
+                {
+                    return None;
+                }
                 let ann = if cfg.show_helpcode_hint
                     && !matches!(
                         source,
-                        CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                        CandidateSource::EnglishDictionary
+                            | CandidateSource::Emoji
+                            | CandidateSource::Multilingual
                     ) {
                     snap.candidate_annotations
                         .get(idx)
@@ -439,15 +486,19 @@ impl EngineManager {
         }
 
         if !dedicated_en && !rows.is_empty() {
-            // Rule 1: In Chinese mode, always keep the best Chinese candidate at slot #1 (index 0).
+            // Rule 1: 默认始终保护中文候选在第 1 位（多语言混输、英文、Emoji 默认不抢首选）。
             if matches!(
                 rows[0].source,
-                CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                CandidateSource::EnglishDictionary
+                    | CandidateSource::Emoji
+                    | CandidateSource::Multilingual
             ) {
                 if let Some(ch_pos) = rows.iter().position(|r| {
                     !matches!(
                         r.source,
-                        CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                        CandidateSource::EnglishDictionary
+                            | CandidateSource::Emoji
+                            | CandidateSource::Multilingual
                     )
                 }) {
                     let chinese_first = rows.remove(ch_pos);
@@ -476,16 +527,63 @@ impl EngineManager {
             }
         }
 
+        // Rule 3: 注入高频中英混合词（C盘 / UP主 / B站 / T恤 等）。
+        // 默认不抢第 1 位（放在第 2 位）；只有用户手动点选达到词频触发次数或置顶后才前移到第 1 位。
+        if !dedicated_en && cfg.mixed_cjk_english && !raw_letters.is_empty() {
+            let lexicon_matches = mixed_lexicon.lookup(
+                &raw_letters,
+                cfg.learning,
+                &cfg.frequency_mode,
+                cfg.frequency_trigger_count,
+            );
+            let mut promoted_cursor = 0usize;
+            let mut normal_cursor = if rows.is_empty() { 0 } else { 1 };
+            for m in lexicon_matches {
+                // 若原生多语言已产出大小写不同的同名项（如 up主），先去重再放入规范大写词条（UP主）
+                if let Some(dup_pos) = rows
+                    .iter()
+                    .position(|r| r.dto.word.eq_ignore_ascii_case(m.word))
+                {
+                    rows.remove(dup_pos);
+                    if dup_pos < normal_cursor {
+                        normal_cursor = normal_cursor.saturating_sub(1);
+                    }
+                }
+                let row = Row {
+                    dto: CandidateDto {
+                        index: m.virtual_index,
+                        word: m.word.to_owned(),
+                        annotation: String::new(),
+                    },
+                    source: CandidateSource::Multilingual,
+                };
+                if m.promoted_to_first || rows.is_empty() {
+                    let pos = promoted_cursor.min(rows.len());
+                    rows.insert(pos, row);
+                    promoted_cursor += 1;
+                    normal_cursor = normal_cursor.max(promoted_cursor);
+                } else {
+                    let pos = normal_cursor.min(rows.len());
+                    rows.insert(pos, row);
+                    normal_cursor += 1;
+                }
+            }
+        }
+
         rows.into_iter()
             .take(MAX_CANDIDATES)
             .map(|r| r.dto)
             .collect()
     }
 
-    fn snapshot_dto(session: &Session, cfg: &LiteConfig) -> EngineStateDto {
+    fn snapshot_dto(
+        session: &Session,
+        cfg: &LiteConfig,
+        mixed_lexicon: &MixedLexiconStore,
+    ) -> EngineStateDto {
         let snap = session.display_snapshot();
         let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
-        let candidates = Self::display_candidates(&snap, cfg);
+        let candidates = Self::display_candidates(&snap, cfg, mixed_lexicon);
 
         EngineStateDto {
             composing,
@@ -497,8 +595,21 @@ impl EngineManager {
         }
     }
 
-    fn from_key_result(session: &Session, result: KeyResult, cfg: &LiteConfig) -> EngineResponse {
-        EngineResponse::ok(result.handled, result.commit, Self::snapshot_dto(session, cfg))
+    fn from_key_result(
+        session: &Session,
+        result: KeyResult,
+        cfg: &LiteConfig,
+        mixed_lexicon: &MixedLexiconStore,
+    ) -> EngineResponse {
+        EngineResponse::ok(
+            result.handled,
+            result.commit,
+            Self::snapshot_dto(session, cfg, mixed_lexicon),
+        )
+    }
+
+    fn is_mixed_lexicon_index(index: usize) -> bool {
+        index >= MIXED_LEXICON_INDEX_BASE && index < RAW_CANDIDATE_INDEX
     }
 
     pub fn init(
@@ -556,7 +667,8 @@ impl EngineManager {
             session.set_key_geometry(prev_geom.clone());
         }
 
-        let state = Self::snapshot_dto(&session, &cfg);
+        let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -567,6 +679,7 @@ impl EngineManager {
             content_id: content_id.to_owned(),
             config: cfg,
             geometry: prev_geom,
+            mixed_lexicon,
         });
 
         EngineResponse::ok(true, None, state)
@@ -630,7 +743,8 @@ impl EngineManager {
             session.set_key_geometry(None);
         }
 
-        let state = Self::snapshot_dto(&session, &cfg);
+        let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -641,6 +755,7 @@ impl EngineManager {
             content_id,
             config: cfg,
             geometry: prev_geom,
+            mixed_lexicon,
         });
 
         EngineResponse::ok(true, None, state)
@@ -669,7 +784,7 @@ impl EngineManager {
             active.session.set_key_touch(None);
         }
         let res = active.session.character(ch, shift_only);
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn set_key_geometry(&self, geometry_json: &str) -> EngineResponse {
@@ -693,7 +808,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config),
+            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
         )
     }
 
@@ -715,8 +830,16 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        if Self::is_mixed_lexicon_index(index) {
+            let ok = active.mixed_lexicon.pin(index);
+            return EngineResponse::ok(
+                ok,
+                None,
+                Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            );
+        }
         let res = active.session.pin(index);
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn remove_candidate(&self, index: usize) -> EngineResponse {
@@ -727,8 +850,16 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        if Self::is_mixed_lexicon_index(index) {
+            let ok = active.mixed_lexicon.remove(index);
+            return EngineResponse::ok(
+                ok,
+                None,
+                Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            );
+        }
         let res = active.session.remove(index);
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn input_punctuation(&self, ch: u8) -> EngineResponse {
@@ -740,7 +871,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         let res = active.session.punctuation(ch);
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn command(&self, cmd_id: i32) -> EngineResponse {
@@ -768,9 +899,32 @@ impl EngineManager {
             let snap = active.session.display_snapshot();
             (snap.dedicated_english, snap.editing_text)
         };
+        if cmd == Command::CommitCandidate {
+            let snap = active.session.display_snapshot();
+            let displayed = Self::display_candidates(&snap, &active.config, &active.mixed_lexicon);
+            if let Some(first) = displayed.first() {
+                if Self::is_mixed_lexicon_index(first.index) {
+                    if let Some(word) = active
+                        .mixed_lexicon
+                        .record_selection(first.index, active.config.learning)
+                    {
+                        active.session.command(Command::Cancel);
+                        return EngineResponse::ok(
+                            true,
+                            Some(word.to_owned()),
+                            Self::snapshot_dto(
+                                &active.session,
+                                &active.config,
+                                &active.mixed_lexicon,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let mut res = if cmd == Command::CommitCandidate {
             let snap = active.session.display_snapshot();
-            let displayed = Self::display_candidates(&snap, &active.config);
+            let displayed = Self::display_candidates(&snap, &active.config, &active.mixed_lexicon);
             if let Some(first) = displayed.first() {
                 if first.index == RAW_CANDIDATE_INDEX {
                     active.session.command(Command::CommitRaw)
@@ -788,7 +942,7 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn select_candidate(&self, index: usize) -> EngineResponse {
@@ -799,6 +953,19 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        if Self::is_mixed_lexicon_index(index) {
+            if let Some(word) = active
+                .mixed_lexicon
+                .record_selection(index, active.config.learning)
+            {
+                active.session.command(Command::Cancel);
+                return EngineResponse::ok(
+                    true,
+                    Some(word.to_owned()),
+                    Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+                );
+            }
+        }
         let (was_dedicated_en, raw_typed) = {
             let snap = active.session.display_snapshot();
             (snap.dedicated_english, snap.editing_text)
@@ -813,7 +980,7 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn select_edge(&self, index: usize, first_char: bool) -> EngineResponse {
@@ -830,7 +997,7 @@ impl EngineManager {
             CandidateEdge::LastHan
         };
         let res = active.session.select_edge(index, edge);
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn finish_composition(&self) -> EngineResponse {
@@ -851,7 +1018,7 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config)
+        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
     }
 
     pub fn set_dedicated_english(&self, enabled: bool) -> EngineResponse {
@@ -866,7 +1033,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config),
+            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
         )
     }
 
@@ -883,7 +1050,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config),
+            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
         )
     }
 
@@ -898,7 +1065,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config),
+            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
         )
     }
 
@@ -922,7 +1089,7 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config),
+            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
         )
     }
 
@@ -981,7 +1148,8 @@ impl EngineManager {
         if cfg.touch_correction {
             session.set_key_geometry(prev_geom.clone());
         }
-        let state = Self::snapshot_dto(&session, &cfg);
+        let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -992,6 +1160,7 @@ impl EngineManager {
             content_id,
             config: cfg,
             geometry: prev_geom,
+            mixed_lexicon,
         });
         EngineResponse::ok(true, None, state)
     }
@@ -1190,6 +1359,71 @@ mod smoke_tests {
         let committed_upper = mgr.command(1);
         assert_eq!(committed_upper.commit.as_deref(), Some("HELLO"));
         assert!(mgr.set_dedicated_english(false).ok);
+
+        // Verify mixed CJK-English words (C盘 / UP主) never steal slot #1 by default,
+        // and promote to slot #1 after manual selection reaches frequencyTriggerCount (default 2).
+        mgr.command(3);
+        for ch in b"cpj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.len() >= 2
+                && last.state.candidates[0].word != "C盘"
+                && last.state.candidates[1].word == "C盘",
+            "Expected Chinese #1 and 'C盘' at #2 for 'cpj' before promotion, got: {:?}",
+            last.state.candidates
+        );
+        let cpan_idx = last.state.candidates[1].index;
+        assert_eq!(mgr.select_candidate(cpan_idx).commit.as_deref(), Some("C盘"));
+
+        for ch in b"cpj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert_eq!(last.state.candidates[1].word, "C盘");
+        assert_eq!(mgr.select_candidate(cpan_idx).commit.as_deref(), Some("C盘"));
+
+        // After 2 manual selections, 'C盘' promotes to slot #1 and Space commits it
+        for ch in b"cpj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert_eq!(
+            last.state.candidates.first().map(|c| c.word.as_str()),
+            Some("C盘"),
+            "Expected 'C盘' promoted to #1 after 2 selections, got: {:?}",
+            last.state.candidates
+        );
+        assert_eq!(mgr.command(1).commit.as_deref(), Some("C盘"));
+
+        // Verify 'upvu' -> 'UP主' at #2 by default (never steals #1)
+        for ch in b"upvu" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "UP主")
+                && last.state.candidates.first().map(|c| c.word.as_str()) != Some("UP主"),
+            "Expected 'UP主' in candidates without stealing #1 for 'upvu', got: {:?}",
+            last.state.candidates
+        );
+
+        // Verify 2-letter lowercase Shuangpin guardrail: 'isxn' (重新) must NOT produce noisy 'is新'
+        mgr.command(3);
+        for ch in b"isxn" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last
+                .state
+                .candidates
+                .iter()
+                .any(|c| c.word.to_ascii_lowercase().starts_with("is")),
+            "Expected no noisy 2-letter 'is*' multilingual candidate for 'isxn', got: {:?}",
+            last.state.candidates
+        );
 
         mgr.shutdown();
         let _ = fs::remove_dir_all(&tmp_root);
