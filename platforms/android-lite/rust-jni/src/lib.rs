@@ -5,6 +5,7 @@
 
 pub mod engine_bridge;
 pub mod mixed_lexicon;
+pub mod s2t;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring, JNI_TRUE};
@@ -17,7 +18,7 @@ static ENGINE: EngineManager = EngineManager::new();
 fn to_jstring(env: &mut JNIEnv, resp: &EngineResponse) -> jstring {
     let json = serde_json::to_string(resp).unwrap_or_else(|e| {
         format!(
-            "{{\"ok\":false,\"handled\":false,\"error\":\"json serialize error: {}\",\"state\":{{\"composing\":false,\"preedit\":\"\",\"editingText\":\"\",\"dedicatedEnglish\":false,\"scheme\":\"\",\"candidates\":[]}}}}",
+            "{{\"ok\":false,\"handled\":false,\"error\":\"json serialize error: {}\",\"state\":{{\"composing\":false,\"preedit\":\"\",\"editingText\":\"\",\"dedicatedEnglish\":false,\"scheme\":\"\",\"localMode\":\"none\",\"spellingSymbols\":\"\",\"candidates\":[]}}}}",
             e
         )
     });
@@ -252,6 +253,25 @@ pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine
     enabled: jboolean,
 ) -> jstring {
     let resp = ENGINE.set_dedicated_english(enabled == JNI_TRUE);
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeEnterLocalMode(
+    mut env: JNIEnv,
+    _class: JClass,
+    mode: JString,
+) -> jstring {
+    let resp = match get_string(&mut env, &mode) {
+        Ok(m) => ENGINE.enter_local_mode(&m),
+        Err(e) => EngineResponse {
+            ok: false,
+            handled: false,
+            commit: None,
+            error: Some(e),
+            state: Default::default(),
+        },
+    };
     to_jstring(&mut env, &resp)
 }
 

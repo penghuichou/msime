@@ -10,13 +10,14 @@ use msime_engine::touch::KeyGeometry;
 use msime_engine::{
     prepare_runtime_paths_for, request_autocorrect_mask_with_missing_extra, CandidateEdge,
     CandidateSource, Command, DictionaryAccess, EnglishInputOptions, FrequencyAdjustmentMode,
-    FrequencyAdjustmentOptions, FuzzyPinyinOptions, KeyResult, MixedExpressiveOptions,
-    RuntimePaths, SchemeSet, SchemeType, SentenceAssociationOptions, Session, SessionOptions,
-    ShuangpinHelpcodeModes, ShuangpinProfileKind,
+    FrequencyAdjustmentOptions, FuzzyPinyinOptions, KeyResult, LocalInputMode, LocalModeOptions,
+    MixedExpressiveOptions, RuntimePaths, SchemeSet, SchemeType, SentenceAssociationOptions,
+    Session, SessionOptions, ShuangpinHelpcodeModes, ShuangpinProfileKind,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::mixed_lexicon::{MixedLexiconStore, MIXED_LEXICON_INDEX_BASE};
+use crate::s2t::S2tConverter;
 
 const MAX_CANDIDATES: usize = 120;
 const RAW_CANDIDATE_INDEX: usize = 999_999;
@@ -117,6 +118,9 @@ pub struct LiteConfig {
     pub autocorrect_neighbor: bool,
     #[serde(default = "default_true")]
     pub autocorrect_missing_extra: bool,
+    /// 输出繁体中文（默认关闭，输出简体）
+    #[serde(default)]
+    pub traditional_chinese: bool,
 }
 
 fn default_scheme() -> String {
@@ -171,6 +175,7 @@ impl Default for LiteConfig {
             autocorrect_transposition: true,
             autocorrect_neighbor: true,
             autocorrect_missing_extra: true,
+            traditional_chinese: false,
         }
     }
 }
@@ -191,6 +196,8 @@ pub struct EngineStateDto {
     pub editing_text: String,
     pub dedicated_english: bool,
     pub scheme: String,
+    pub local_mode: String,
+    pub spelling_symbols: String,
     pub candidates: Vec<CandidateDto>,
 }
 
@@ -239,6 +246,7 @@ struct ActiveEngine {
     config: LiteConfig,
     geometry: Option<Arc<KeyGeometry>>,
     mixed_lexicon: MixedLexiconStore,
+    s2t: Arc<S2tConverter>,
 }
 
 pub struct EngineManager {
@@ -345,7 +353,44 @@ impl EngineManager {
         };
         opts.next_word_prediction = cfg.next_word_prediction;
         opts.first_page_rows = 8;
+        // 仅启用 V（数字/日期/单位换算）与 C（拆字反查）本地模式，通过功能抽屉显式进入，不干扰常规 Shift+字母
+        opts.local_modes = LocalModeOptions {
+            unicode: false,
+            date_time: false,
+            date_time_inline: false,
+            date_time_menu: false,
+            quick_phrase: false,
+            emoji: false,
+            kaomoji: false,
+            super_jianpin: false,
+            super_jianpin_slash: false,
+            temporary_english: false,
+            temporary_japanese: false,
+            expression: true,
+            command: false,
+            mention: false,
+            chaizi: true,
+            symbol: false,
+            shift_letter_entry: true,
+        };
+        opts.chaizi_traditional_output = cfg.traditional_chinese;
         opts
+    }
+
+    fn local_mode_name(mode: LocalInputMode) -> &'static str {
+        match mode {
+            LocalInputMode::Expression => "expression",
+            LocalInputMode::Chaizi => "chaizi",
+            _ => "none",
+        }
+    }
+
+    /// V 模式仅保留中文数字/大写金额、日期农历和单位换算，拦截纯算式运算（+-*/%^()）。
+    fn is_v_mode_arithmetic_code(code: &str) -> bool {
+        if code.bytes().any(|b| matches!(b, b'+' | b'*' | b'/' | b'%' | b'^' | b'(' | b')')) {
+            return true;
+        }
+        code.contains('-') && !code.bytes().any(|b| b.is_ascii_alphabetic())
     }
 
     /// 护栏：当整串本身能合法拼出纯中文（如双拼 `gojx`=国家、`isxn`=重新、`ifmo`=沉默）时，
@@ -376,8 +421,48 @@ impl EngineManager {
         snap: &msime_engine::SessionSnapshot,
         cfg: &LiteConfig,
         mixed_lexicon: &MixedLexiconStore,
+        s2t: &S2tConverter,
     ) -> Vec<CandidateDto> {
         let dedicated_en = snap.dedicated_english;
+        let in_local_mode = snap.local_mode != LocalInputMode::None;
+
+        if in_local_mode {
+            if snap.local_mode == LocalInputMode::Expression {
+                let code = snap.editing_text.strip_prefix('V').unwrap_or("");
+                if Self::is_v_mode_arithmetic_code(code) {
+                    return Vec::new();
+                }
+            }
+            let mut out: Vec<CandidateDto> = Vec::with_capacity(snap.candidates.len());
+            for (idx, item) in snap.candidates.iter().enumerate() {
+                let word = if cfg.traditional_chinese {
+                    s2t.convert(&item.word)
+                } else {
+                    item.word.to_string()
+                };
+                if out.iter().any(|existing| existing.word == word) {
+                    continue;
+                }
+                let annotation = if snap.local_mode == LocalInputMode::Chaizi {
+                    snap.candidate_annotations
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                out.push(CandidateDto {
+                    index: idx,
+                    word,
+                    annotation,
+                });
+                if out.len() >= MAX_CANDIDATES {
+                    break;
+                }
+            }
+            return out;
+        }
+
         let raw_letters: String = snap
             .editing_text
             .bytes()
@@ -570,6 +655,26 @@ impl EngineManager {
             }
         }
 
+        if cfg.traditional_chinese && !dedicated_en {
+            let mut deduped: Vec<CandidateDto> = Vec::with_capacity(rows.len().min(MAX_CANDIDATES));
+            for mut r in rows {
+                if !matches!(
+                    r.source,
+                    CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                ) {
+                    r.dto.word = s2t.convert(&r.dto.word);
+                }
+                if deduped.iter().any(|existing| existing.word == r.dto.word) {
+                    continue;
+                }
+                deduped.push(r.dto);
+                if deduped.len() >= MAX_CANDIDATES {
+                    break;
+                }
+            }
+            return deduped;
+        }
+
         rows.into_iter()
             .take(MAX_CANDIDATES)
             .map(|r| r.dto)
@@ -580,10 +685,11 @@ impl EngineManager {
         session: &Session,
         cfg: &LiteConfig,
         mixed_lexicon: &MixedLexiconStore,
+        s2t: &S2tConverter,
     ) -> EngineStateDto {
         let snap = session.display_snapshot();
         let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
-        let candidates = Self::display_candidates(&snap, cfg, mixed_lexicon);
+        let candidates = Self::display_candidates(&snap, cfg, mixed_lexicon, s2t);
 
         EngineStateDto {
             composing,
@@ -591,6 +697,8 @@ impl EngineManager {
             editing_text: snap.editing_text,
             dedicated_english: snap.dedicated_english,
             scheme: snap.scheme.name().to_owned(),
+            local_mode: Self::local_mode_name(snap.local_mode).to_owned(),
+            spelling_symbols: snap.spelling_symbols,
             candidates,
         }
     }
@@ -600,11 +708,20 @@ impl EngineManager {
         result: KeyResult,
         cfg: &LiteConfig,
         mixed_lexicon: &MixedLexiconStore,
+        s2t: &S2tConverter,
+        apply_s2t_to_commit: bool,
     ) -> EngineResponse {
+        let commit = result.commit.map(|text| {
+            if apply_s2t_to_commit && cfg.traditional_chinese {
+                s2t.convert(&text)
+            } else {
+                text
+            }
+        });
         EngineResponse::ok(
             result.handled,
-            result.commit,
-            Self::snapshot_dto(session, cfg, mixed_lexicon),
+            commit,
+            Self::snapshot_dto(session, cfg, mixed_lexicon, s2t),
         )
     }
 
@@ -668,7 +785,8 @@ impl EngineManager {
         }
 
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
+        let s2t = Arc::new(S2tConverter::load_from_dir(&res_path));
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &s2t);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -680,6 +798,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            s2t,
         });
 
         EngineResponse::ok(true, None, state)
@@ -696,17 +815,19 @@ impl EngineManager {
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
 
-        let (res_path, user_path, cache_path, content_id, prev_english, prev_geom) = match guard.as_ref() {
-            Some(a) => (
-                a.resources_dir.clone(),
-                a.user_data_dir.clone(),
-                a.cache_dir.clone(),
-                a.content_id.clone(),
-                a.session.display_snapshot().dedicated_english,
-                a.geometry.clone(),
-            ),
-            None => return EngineResponse::err("engine not initialized"),
-        };
+        let (res_path, user_path, cache_path, content_id, prev_english, prev_geom, prev_s2t) =
+            match guard.as_ref() {
+                Some(a) => (
+                    a.resources_dir.clone(),
+                    a.user_data_dir.clone(),
+                    a.cache_dir.clone(),
+                    a.content_id.clone(),
+                    a.session.display_snapshot().dedicated_english,
+                    a.geometry.clone(),
+                    a.s2t.clone(),
+                ),
+                None => return EngineResponse::err("engine not initialized"),
+            };
 
         // Drop old session to flush pending writes cleanly.
         *guard = None;
@@ -744,7 +865,7 @@ impl EngineManager {
         }
 
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &prev_s2t);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -756,6 +877,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            s2t: prev_s2t,
         });
 
         EngineResponse::ok(true, None, state)
@@ -773,7 +895,30 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        if active.config.touch_correction && x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0
+        let snap_before = active.session.display_snapshot();
+        if snap_before.local_mode == LocalInputMode::Expression {
+            // V 模式不开放纯算式运算符；负号仅允许出现在首位（用于负温度如 -10cf）
+            let reject_arithmetic = matches!(ch, b'+' | b'*' | b'/' | b'%' | b'^' | b'(' | b')')
+                || (ch == b'-' && snap_before.editing_text != "V");
+            if reject_arithmetic {
+                return EngineResponse::ok(
+                    false,
+                    None,
+                    Self::snapshot_dto(
+                        &active.session,
+                        &active.config,
+                        &active.mixed_lexicon,
+                        &active.s2t,
+                    ),
+                );
+            }
+        }
+        if snap_before.local_mode == LocalInputMode::None
+            && active.config.touch_correction
+            && x.is_finite()
+            && y.is_finite()
+            && x >= 0.0
+            && y >= 0.0
         {
             let touch = active
                 .geometry
@@ -784,7 +929,14 @@ impl EngineManager {
             active.session.set_key_touch(None);
         }
         let res = active.session.character(ch, shift_only);
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            !snap_before.dedicated_english,
+        )
     }
 
     pub fn set_key_geometry(&self, geometry_json: &str) -> EngineResponse {
@@ -808,7 +960,12 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            Self::snapshot_dto(
+                &active.session,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            ),
         )
     }
 
@@ -835,11 +992,23 @@ impl EngineManager {
             return EngineResponse::ok(
                 ok,
                 None,
-                Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+                Self::snapshot_dto(
+                    &active.session,
+                    &active.config,
+                    &active.mixed_lexicon,
+                    &active.s2t,
+                ),
             );
         }
         let res = active.session.pin(index);
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            false,
+        )
     }
 
     pub fn remove_candidate(&self, index: usize) -> EngineResponse {
@@ -855,11 +1024,23 @@ impl EngineManager {
             return EngineResponse::ok(
                 ok,
                 None,
-                Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+                Self::snapshot_dto(
+                    &active.session,
+                    &active.config,
+                    &active.mixed_lexicon,
+                    &active.s2t,
+                ),
             );
         }
         let res = active.session.remove(index);
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            false,
+        )
     }
 
     pub fn input_punctuation(&self, ch: u8) -> EngineResponse {
@@ -870,8 +1051,16 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        let was_dedicated_en = active.session.display_snapshot().dedicated_english;
         let res = active.session.punctuation(ch);
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            !was_dedicated_en,
+        )
     }
 
     pub fn command(&self, cmd_id: i32) -> EngineResponse {
@@ -901,21 +1090,32 @@ impl EngineManager {
         };
         if cmd == Command::CommitCandidate {
             let snap = active.session.display_snapshot();
-            let displayed = Self::display_candidates(&snap, &active.config, &active.mixed_lexicon);
+            let displayed = Self::display_candidates(
+                &snap,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            );
             if let Some(first) = displayed.first() {
                 if Self::is_mixed_lexicon_index(first.index) {
                     if let Some(word) = active
                         .mixed_lexicon
                         .record_selection(first.index, active.config.learning)
                     {
+                        let out_word = if active.config.traditional_chinese {
+                            active.s2t.convert(word)
+                        } else {
+                            word.to_owned()
+                        };
                         active.session.command(Command::Cancel);
                         return EngineResponse::ok(
                             true,
-                            Some(word.to_owned()),
+                            Some(out_word),
                             Self::snapshot_dto(
                                 &active.session,
                                 &active.config,
                                 &active.mixed_lexicon,
+                                &active.s2t,
                             ),
                         );
                     }
@@ -924,7 +1124,12 @@ impl EngineManager {
         }
         let mut res = if cmd == Command::CommitCandidate {
             let snap = active.session.display_snapshot();
-            let displayed = Self::display_candidates(&snap, &active.config, &active.mixed_lexicon);
+            let displayed = Self::display_candidates(
+                &snap,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            );
             if let Some(first) = displayed.first() {
                 if first.index == RAW_CANDIDATE_INDEX {
                     active.session.command(Command::CommitRaw)
@@ -942,7 +1147,16 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        let apply_s2t = !was_dedicated_en
+            && !matches!(cmd, Command::CommitRaw | Command::CommitRawWithoutLearning);
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            apply_s2t,
+        )
     }
 
     pub fn select_candidate(&self, index: usize) -> EngineResponse {
@@ -958,11 +1172,21 @@ impl EngineManager {
                 .mixed_lexicon
                 .record_selection(index, active.config.learning)
             {
+                let out_word = if active.config.traditional_chinese {
+                    active.s2t.convert(word)
+                } else {
+                    word.to_owned()
+                };
                 active.session.command(Command::Cancel);
                 return EngineResponse::ok(
                     true,
-                    Some(word.to_owned()),
-                    Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+                    Some(out_word),
+                    Self::snapshot_dto(
+                        &active.session,
+                        &active.config,
+                        &active.mixed_lexicon,
+                        &active.s2t,
+                    ),
                 );
             }
         }
@@ -980,7 +1204,15 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        let apply_s2t = !was_dedicated_en && index != RAW_CANDIDATE_INDEX;
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            apply_s2t,
+        )
     }
 
     pub fn select_edge(&self, index: usize, first_char: bool) -> EngineResponse {
@@ -991,13 +1223,21 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
+        let was_dedicated_en = active.session.display_snapshot().dedicated_english;
         let edge = if first_char {
             CandidateEdge::FirstHan
         } else {
             CandidateEdge::LastHan
         };
         let res = active.session.select_edge(index, edge);
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            !was_dedicated_en,
+        )
     }
 
     pub fn finish_composition(&self) -> EngineResponse {
@@ -1018,7 +1258,14 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(&active.session, res, &active.config, &active.mixed_lexicon)
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            !was_dedicated_en,
+        )
     }
 
     pub fn set_dedicated_english(&self, enabled: bool) -> EngineResponse {
@@ -1033,7 +1280,40 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            Self::snapshot_dto(
+                &active.session,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            ),
+        )
+    }
+
+    /// 显式进入本地轻量模式：`expression`/`v`（数字转换）或 `chaizi`/`c`（拆字反查）。
+    pub fn enter_local_mode(&self, mode: &str) -> EngineResponse {
+        let entry_byte = match mode {
+            "expression" | "v" => b'V',
+            "chaizi" | "c" => b'C',
+            _ => return EngineResponse::err(format!("unsupported local mode: {mode}")),
+        };
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        active.session.command(Command::Cancel);
+        active.session.set_dedicated_english(false);
+        active.session.set_key_touch(None);
+        let res = active.session.character(entry_byte, true);
+        Self::from_key_result(
+            &active.session,
+            res,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            false,
         )
     }
 
@@ -1050,7 +1330,12 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            Self::snapshot_dto(
+                &active.session,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            ),
         )
     }
 
@@ -1065,7 +1350,12 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            Self::snapshot_dto(
+                &active.session,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            ),
         )
     }
 
@@ -1089,7 +1379,12 @@ impl EngineManager {
         EngineResponse::ok(
             true,
             None,
-            Self::snapshot_dto(&active.session, &active.config, &active.mixed_lexicon),
+            Self::snapshot_dto(
+                &active.session,
+                &active.config,
+                &active.mixed_lexicon,
+                &active.s2t,
+            ),
         )
     }
 
@@ -1099,17 +1394,19 @@ impl EngineManager {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
-        let (res_path, user_path, cache_path, content_id, cfg, prev_geom) = match guard.as_ref() {
-            Some(a) => (
-                a.resources_dir.clone(),
-                a.user_data_dir.clone(),
-                a.cache_dir.clone(),
-                a.content_id.clone(),
-                a.config.clone(),
-                a.geometry.clone(),
-            ),
-            None => return EngineResponse::err("engine not initialized"),
-        };
+        let (res_path, user_path, cache_path, content_id, cfg, prev_geom, prev_s2t) =
+            match guard.as_ref() {
+                Some(a) => (
+                    a.resources_dir.clone(),
+                    a.user_data_dir.clone(),
+                    a.cache_dir.clone(),
+                    a.content_id.clone(),
+                    a.config.clone(),
+                    a.geometry.clone(),
+                    a.s2t.clone(),
+                ),
+                None => return EngineResponse::err("engine not initialized"),
+            };
 
         // Close session and cached SQLite handles before replacing the journal file.
         *guard = None;
@@ -1149,7 +1446,7 @@ impl EngineManager {
             session.set_key_geometry(prev_geom.clone());
         }
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon);
+        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &prev_s2t);
         *guard = Some(ActiveEngine {
             session,
             _access: access,
@@ -1161,6 +1458,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            s2t: prev_s2t,
         });
         EngineResponse::ok(true, None, state)
     }
@@ -1424,6 +1722,102 @@ mod smoke_tests {
             "Expected no noisy 2-letter 'is*' multilingual candidate for 'isxn', got: {:?}",
             last.state.candidates
         );
+
+        // 验证 V 模式（中文数字/大写金额、日期农历、单位换算，且禁止纯算式运算）
+        let v_enter = mgr.enter_local_mode("expression");
+        assert!(v_enter.ok && v_enter.state.local_mode == "expression");
+        for ch in b"123" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "壹佰贰拾叁元整"),
+            "Expected uppercase amount in V mode for '123', got: {:?}",
+            last.state.candidates
+        );
+        // 算式运算符 '+' 应被拦截，不进入算式计算
+        let rejected_plus = mgr.input_char(b'+', false);
+        assert!(!rejected_plus.handled);
+
+        // V 模式日期与农历
+        mgr.enter_local_mode("expression");
+        for ch in b"2026.10.1" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "2026年10月1日")
+                && last.state.candidates.iter().any(|c| c.word.contains("年") && c.word.contains("月")),
+            "Expected date/lunar rows in V mode for '2026.10.1', got: {:?}",
+            last.state.candidates
+        );
+
+        // V 模式单位换算
+        mgr.enter_local_mode("expression");
+        for ch in b"3jin'g" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word.contains("1500")),
+            "Expected unit conversion '1500' in V mode for \"3jin'g\", got: {:?}",
+            last.state.candidates
+        );
+
+        // 验证 C 模式（拆字反查 + 读音注释）
+        let c_enter = mgr.enter_local_mode("chaizi");
+        assert!(c_enter.ok && c_enter.state.local_mode == "chaizi");
+        for ch in b"huohuohuo" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state
+                .candidates
+                .iter()
+                .any(|c| c.word == "焱" && !c.annotation.is_empty()),
+            "Expected '焱' with reading annotation in C mode, got: {:?}",
+            last.state.candidates
+        );
+
+        // 验证简繁切换（存在 OpenCC 词表时验证实际繁体输出）
+        if Path::new(&res_dir).join("opencc/STCharacters.txt").is_file() {
+            let cfg_trad = serde_json::json!({
+                "traditionalChinese": true,
+                "mixedCjkEnglish": true
+            })
+            .to_string();
+            assert!(mgr.reconfigure(&cfg_trad).ok);
+            for ch in b"favj" {
+                last = mgr.input_char(*ch, false);
+                assert!(last.ok);
+            }
+            assert!(
+                last.state.candidates.iter().any(|c| c.word == "發展"),
+                "Expected traditional '發展' for 'favj', got: {:?}",
+                last.state.candidates
+            );
+            let dev_idx = last
+                .state
+                .candidates
+                .iter()
+                .find(|c| c.word == "發展")
+                .unwrap()
+                .index;
+            assert_eq!(mgr.select_candidate(dev_idx).commit.as_deref(), Some("發展"));
+
+            // V 模式大写金额也随繁体开关转换（123 -> 壹佰貳拾叄元整）
+            mgr.enter_local_mode("expression");
+            for ch in b"123" {
+                last = mgr.input_char(*ch, false);
+                assert!(last.ok);
+            }
+            assert!(
+                last.state.candidates.iter().any(|c| c.word == "壹佰貳拾叄元整"),
+                "Expected traditional amount '壹佰貳拾叄元整', got: {:?}",
+                last.state.candidates
+            );
+        }
 
         mgr.shutdown();
         let _ = fs::remove_dir_all(&tmp_root);

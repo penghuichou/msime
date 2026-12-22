@@ -575,7 +575,11 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
         dismissPreeditPopup()
     }
 
-    fun updateCandidates(preedit: String, candidates: List<CandidateItem>) {
+    fun updateCandidates(
+        preedit: String,
+        candidates: List<CandidateItem>,
+        emptyHint: String = "",
+    ) {
         val visibleCandidates = GlyphFilter.filterRenderable(candidates)
         val hasPreedit = preedit.isNotEmpty()
         val hasCandidates = visibleCandidates.isNotEmpty()
@@ -590,6 +594,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
         toolbarRow.visibility = View.GONE
         candidateRow.visibility = View.VISIBLE
+        expandBtn.visibility = if (hasCandidates) View.VISIBLE else View.GONE
         if (hasPreedit) {
             showPreeditPopup(preedit)
         } else {
@@ -598,6 +603,19 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
 
         candidateContainer.removeAllViews()
         candidateScroll.scrollTo(0, 0)
+
+        if (!hasCandidates && emptyHint.isNotEmpty()) {
+            val hint = TextView(context).apply {
+                text = emptyHint
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), 0, dp(14), 0)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextColor(palette.candidateAnnotationText)
+                isSingleLine = true
+            }
+            candidateContainer.addView(hint, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+            return
+        }
 
         for ((pos, item) in visibleCandidates.withIndex()) {
             if (pos > 0) {

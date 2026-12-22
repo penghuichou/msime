@@ -8,6 +8,7 @@ on:
       - 'platforms/android-lite/**'
       - 'crates/engine/**'
       - 'resources/desktop-dictionary.lock.json'
+      - 'resources/opencc.lock.json'
       - 'resources/helpcodes/**'
       - '.github/workflows/build-android-lite.yml'
   workflow_dispatch:
@@ -18,9 +19,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.9.4，Release 将自动附加时间戳编号）'
+        description: 'APK 基础版本号（如 0.9.5，Release 将自动附加时间戳编号）'
         required: false
-        default: '0.9.4'
+        default: '0.9.5'
         type: string
   workflow_call:
     inputs:
@@ -35,7 +36,7 @@ on:
         type: boolean
       version_name:
         required: false
-        default: '0.9.4'
+        default: '0.9.5'
         type: string
       release_note_extra:
         required: false
@@ -195,6 +196,70 @@ jobs:
               raise SystemExit(f"Missing expected artifacts in lockfile: {missing}")
           PY
 
+      - name: Cache locked OpenCC S2T tables
+        uses: actions/cache@v4
+        with:
+          path: .cache/msime-lite-opencc
+          key: msime-lite-opencc-${{ hashFiles('resources/opencc.lock.json') }}
+
+      - name: Download & verify OpenCC S2T tables
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, shutil, urllib.request
+
+          WANTED = {
+              "sources/opencc/STCharacters.txt": "STCharacters.txt",
+              "sources/opencc/STPhrases.txt": "STPhrases.txt",
+              "sources/opencc/STPhrases_GeneratedFromRegionalPhrases.txt": "STPhrases_GeneratedFromRegionalPhrases.txt",
+              "sources/opencc/LICENSE": "LICENSE",
+          }
+
+          lock = json.loads(pathlib.Path("resources/opencc.lock.json").read_text(encoding="utf-8"))
+          repo = lock["repository"].rstrip("/")
+          if repo.startswith("https://github.com/"):
+              owner_repo = repo[len("https://github.com/"):]
+          else:
+              raise SystemExit(f"Unsupported OpenCC repository URL: {repo}")
+          commit = lock["commit"]
+
+          cache_dir = pathlib.Path(".cache/msime-lite-opencc")
+          cache_dir.mkdir(parents=True, exist_ok=True)
+          asset_dir = pathlib.Path("platforms/android-lite/app/src/main/assets/msime-data/opencc")
+          asset_dir.mkdir(parents=True, exist_ok=True)
+
+          def sha256(path: pathlib.Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          found = set()
+          for entry in lock["files"]:
+              rel = entry["path"]
+              if rel not in WANTED:
+                  continue
+              out_name = WANTED[rel]
+              found.add(rel)
+              cached = cache_dir / out_name
+              if not cached.is_file() or sha256(cached) != entry["sha256"]:
+                  url = f"https://raw.githubusercontent.com/{owner_repo}/{commit}/{rel}"
+                  print(f"Downloading {out_name} ({entry['size']} bytes)...")
+                  tmp = cache_dir / f"{out_name}.tmp"
+                  urllib.request.urlretrieve(url, tmp)
+                  actual = sha256(tmp)
+                  if actual != entry["sha256"]:
+                      raise SystemExit(f"SHA256 mismatch for {out_name}: expected {entry['sha256']}, got {actual}")
+                  tmp.replace(cached)
+              else:
+                  print(f"Using cached {out_name}")
+              shutil.copy2(cached, asset_dir / out_name)
+
+          missing = set(WANTED.keys()) - found
+          if missing:
+              raise SystemExit(f"Missing expected OpenCC files in lockfile: {missing}")
+          PY
+
       - name: Stage helpcode tables (Xiaohe & Ziranma)
         env:
           INCLUDE_HELPCODES: ${{ github.event_name == 'push' || inputs.include_helpcodes }}
@@ -212,13 +277,13 @@ jobs:
             echo "Skipping bundled helpcode tables (users can import custom .txt in Settings)."
           fi
 
-      - name: Run real-dictionary smoke test (Shuangpin, Emoji & mixed English)
+      - name: Run real-dictionary smoke test (Shuangpin, Emoji, V/C modes & S2T)
         run: |
           set -euo pipefail
           SMOKE_DIR="$RUNNER_TEMP/msime-smoke-res"
           rm -rf "$SMOKE_DIR"
           mkdir -p "$SMOKE_DIR/helpcodes"
-          cp platforms/android-lite/app/src/main/assets/msime-data/* "$SMOKE_DIR/"
+          cp -r platforms/android-lite/app/src/main/assets/msime-data/* "$SMOKE_DIR/"
           if [ -d platforms/android-lite/app/src/main/assets/helpcodes ]; then
             cp -r platforms/android-lite/app/src/main/assets/helpcodes/* "$SMOKE_DIR/helpcodes/" || true
           fi
@@ -231,7 +296,7 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.9.4' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.9.5' }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
           MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}

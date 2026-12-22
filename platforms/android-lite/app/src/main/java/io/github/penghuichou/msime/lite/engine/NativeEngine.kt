@@ -14,8 +14,16 @@ data class EngineState(
     val editingText: String = "",
     val dedicatedEnglish: Boolean = false,
     val scheme: String = "shuangpin",
+    val localMode: String = LOCAL_MODE_NONE,
+    val spellingSymbols: String = "",
     val candidates: List<CandidateItem> = emptyList(),
-)
+) {
+    companion object {
+        const val LOCAL_MODE_NONE = "none"
+        const val LOCAL_MODE_EXPRESSION = "expression"
+        const val LOCAL_MODE_CHAIZI = "chaizi"
+    }
+}
 
 data class EngineResponse(
     val ok: Boolean,
@@ -89,6 +97,9 @@ object NativeEngine {
     private external fun nativeSetDedicatedEnglish(enabled: Boolean): String
 
     @JvmStatic
+    private external fun nativeEnterLocalMode(mode: String): String
+
+    @JvmStatic
     private external fun nativeResetContext(): String
 
     @JvmStatic
@@ -145,6 +156,9 @@ object NativeEngine {
     fun setDedicatedEnglish(enabled: Boolean): EngineResponse =
         parse(nativeSetDedicatedEnglish(enabled))
 
+    fun enterLocalMode(mode: String): EngineResponse =
+        parse(nativeEnterLocalMode(mode))
+
     fun resetContext(): EngineResponse = parse(nativeResetContext())
 
     fun getState(): EngineResponse = parse(nativeGetState())
@@ -185,6 +199,8 @@ object NativeEngine {
                 editingText = stateObj.optString("editingText", ""),
                 dedicatedEnglish = stateObj.optBoolean("dedicatedEnglish", false),
                 scheme = stateObj.optString("scheme", "shuangpin"),
+                localMode = stateObj.optString("localMode", EngineState.LOCAL_MODE_NONE),
+                spellingSymbols = stateObj.optString("spellingSymbols", ""),
                 candidates = candidates,
             )
         } else {

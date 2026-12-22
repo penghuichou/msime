@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 左侧部首块 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M4.5,4.5 L9.5,4.5 C10.1,4.5 10.5,4.9 10.5,5.5 L10.5,18.5 C10.5,19.1 10.1,19.5 9.5,19.5 L4.5,19.5 C3.9,19.5 3.5,19.1 3.5,18.5 L3.5,5.5 C3.5,4.9 3.9,4.5 4.5,4.5 Z"
+        android:strokeWidth="1.75"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 右上部件块 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14.5,4.5 L19.5,4.5 C20.1,4.5 20.5,4.9 20.5,5.5 L20.5,9.8 C20.5,10.4 20.1,10.8 19.5,10.8 L14.5,10.8 C13.9,10.8 13.5,10.4 13.5,9.8 L13.5,5.5 C13.5,4.9 13.9,4.5 14.5,4.5 Z"
+        android:strokeWidth="1.75"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 右下部件块 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14.5,13.5 L19.5,13.5 C20.1,13.5 20.5,13.9 20.5,14.5 L20.5,18.5 C20.5,19.1 20.1,19.5 19.5,19.5 L14.5,19.5 C13.9,19.5 13.5,19.1 13.5,18.5 L13.5,14.5 C13.5,13.9 13.9,13.5 14.5,13.5 Z"
+        android:strokeWidth="1.75"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

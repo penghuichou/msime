@@ -175,6 +175,7 @@ class MsimeLiteService : InputMethodService() {
     private var hadComposingInEditor = false
     private var lastComposingTextInEditor = ""
     private var tempEnglishActive = false
+    private var enteredNumpadForVMode = false
     private var currentEditorPackage = ""
     private var currentEditorFieldId = 0
     private var currentEditorInputType = 0
@@ -1017,6 +1018,27 @@ class MsimeLiteService : InputMethodService() {
                 toggleEnglishMode()
             }
 
+            ToolbarTool.TRADITIONAL -> {
+                prefs.traditionalChinese = !prefs.traditionalChinese
+                syncConfigIfChanged()
+                refreshKeyboardRows()
+                quickMenuPanel?.refresh(
+                    pinnedTools,
+                    activeOverlay == ActiveOverlay.QUICK_MENU_EDIT,
+                    lastAlphaLayer == KeyboardLayer.ALPHA_EN
+                )
+                val msg = if (prefs.traditionalChinese) "已切换为繁体输出" else "已切换为简体输出"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+
+            ToolbarTool.NUM_CONVERT -> {
+                enterLocalToolMode(EngineState.LOCAL_MODE_EXPRESSION)
+            }
+
+            ToolbarTool.CHAIZI -> {
+                enterLocalToolMode(EngineState.LOCAL_MODE_CHAIZI)
+            }
+
             ToolbarTool.DIRECT_HELPCODE -> {
                 if (!prefs.helpcodeEnabled) {
                     prefs.helpcodeEnabled = true
@@ -1088,9 +1110,76 @@ class MsimeLiteService : InputMethodService() {
         sendMetaKey(keyCode, meta)
     }
 
+    private fun enterLocalToolMode(mode: String) {
+        if (!engineReady) return
+        dismissClipboardSuggestion(consume = false)
+        setOverlay(ActiveOverlay.NONE)
+        tempEnglishActive = false
+        shiftState = ShiftState.OFF
+        commitPendingAndThen {
+            if (mode == EngineState.LOCAL_MODE_EXPRESSION) {
+                if (currentLayer == KeyboardLayer.ALPHA_ZH || currentLayer == KeyboardLayer.ALPHA_EN) {
+                    lastAlphaLayer = currentLayer
+                }
+                enteredNumpadForVMode = true
+                currentLayer = KeyboardLayer.NUMPAD
+            } else {
+                enteredNumpadForVMode = false
+                currentLayer = KeyboardLayer.ALPHA_ZH
+                lastAlphaLayer = KeyboardLayer.ALPHA_ZH
+            }
+            refreshKeyboardRows()
+            runEngine { NativeEngine.enterLocalMode(mode) }
+        }
+    }
+
+    private fun isVModeActive(): Boolean =
+        engineReady && currentState.localMode == EngineState.LOCAL_MODE_EXPRESSION
+
+    private fun isChaiziActive(): Boolean =
+        engineReady && currentState.localMode == EngineState.LOCAL_MODE_CHAIZI
+
+    /**
+     * V（数字/日期/单位换算）与 C（拆字反查）本地模式下的按键路由：
+     * - V 模式仅放行数字、小数点、首位负号（负温度）、单位字母与分隔符 `'`，拦截纯算式运算符
+     * - C 模式放行字母与部件分隔符 `'`
+     */
+    private fun tryRouteCharToLocalMode(ch: Char): Boolean {
+        if (isVModeActive()) {
+            val isAllowed = (ch in '0'..'9') ||
+                ch == '.' ||
+                ch == '\'' ||
+                (ch in 'a'..'z') ||
+                (ch in 'A'..'Z') ||
+                (ch == '-' && currentState.editingText == "V")
+            if (isAllowed) {
+                val send = if (ch in 'A'..'Z') ch.lowercaseChar() else ch
+                runEngine { NativeEngine.inputChar(send, false) }
+                return true
+            }
+            if (ch in charArrayOf('+', '*', '/', '%', '^', '(', ')', '-')) {
+                return true
+            }
+            return false
+        }
+        if (isChaiziActive()) {
+            val isAllowed = (ch in 'a'..'z') ||
+                (ch in 'A'..'Z') ||
+                (ch == '\'' && currentState.spellingSymbols.contains('\''))
+            if (isAllowed) {
+                val send = if (ch in 'A'..'Z') ch.lowercaseChar() else ch
+                runEngine { NativeEngine.inputChar(send, false) }
+                return true
+            }
+            return false
+        }
+        return false
+    }
+
     private fun applySchemeSelection(scheme: String, shuangpinProfile: String, englishMode: Boolean) {
         userEnglishPreferred = englishMode
         tempEnglishActive = false
+        enteredNumpadForVMode = false
         if (englishMode) {
             currentLayer = KeyboardLayer.ALPHA_EN
             lastAlphaLayer = KeyboardLayer.ALPHA_EN
@@ -1426,6 +1515,7 @@ class MsimeLiteService : InputMethodService() {
             currentLayer = lastAlphaLayer
             shiftState = ShiftState.OFF
             tempEnglishActive = false
+            enteredNumpadForVMode = false
             setOverlay(ActiveOverlay.NONE)
             if (engineReady) {
                 runEngine {
@@ -1529,6 +1619,7 @@ class MsimeLiteService : InputMethodService() {
         if (!retainComposingAcrossRestart) {
             shiftState = ShiftState.OFF
             tempEnglishActive = false
+            enteredNumpadForVMode = false
             lastIdleSpaceTimeMs = 0L
             hadComposingInEditor = false
             lastComposingTextInEditor = ""
@@ -1577,6 +1668,7 @@ class MsimeLiteService : InputMethodService() {
         hadComposingInEditor = false
         lastComposingTextInEditor = ""
         tempEnglishActive = false
+        enteredNumpadForVMode = false
         shiftState = ShiftState.OFF
         lastIdleSpaceTimeMs = 0L
         candidateBar?.updateCandidates("", emptyList())
@@ -1717,7 +1809,21 @@ class MsimeLiteService : InputMethodService() {
                 }
             }
         }
-        candidateBar?.updateCandidates(currentState.preedit, currentState.candidates)
+        if (enteredNumpadForVMode && currentState.localMode == EngineState.LOCAL_MODE_NONE) {
+            enteredNumpadForVMode = false
+            if (!numericField && currentLayer != lastAlphaLayer) {
+                currentLayer = lastAlphaLayer
+            }
+        }
+        val emptyHint = when {
+            currentState.candidates.isNotEmpty() -> ""
+            currentState.localMode == EngineState.LOCAL_MODE_EXPRESSION ->
+                "输数字/金额 · 2026.10.1 · 点ABC输单位(如5km)"
+            currentState.localMode == EngineState.LOCAL_MODE_CHAIZI ->
+                "输部件拼音反查生僻字，如 huohuohuo → 焱"
+            else -> ""
+        }
+        candidateBar?.updateCandidates(currentState.preedit, currentState.candidates, emptyHint)
         if (currentState.candidates.isEmpty() && activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
             setOverlay(ActiveOverlay.NONE)
         } else if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
@@ -1732,6 +1838,7 @@ class MsimeLiteService : InputMethodService() {
         val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
         userEnglishPreferred = nextEn
         tempEnglishActive = false
+        enteredNumpadForVMode = false
         currentLayer = if (nextEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         lastAlphaLayer = currentLayer
         shiftState = ShiftState.OFF
@@ -1787,6 +1894,14 @@ class MsimeLiteService : InputMethodService() {
             }
             currentInputConnection?.commitText(out.toString(), 1)
             return
+        }
+
+        if (isVModeActive() || isChaiziActive()) {
+            if (shiftState == ShiftState.SHIFT_ONCE) {
+                shiftState = ShiftState.OFF
+                refreshKeyboardRows()
+            }
+            if (tryRouteCharToLocalMode(ch)) return
         }
 
         val isShifted = shiftState != ShiftState.OFF
@@ -1920,6 +2035,7 @@ class MsimeLiteService : InputMethodService() {
             KeyActionType.COMMA -> handleCommaTap()
 
             KeyActionType.PERIOD -> {
+                if (tryRouteCharToLocalMode('.')) return
                 if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
                     commitTextSmart(".", allowAutoSpace = false, allowEnPunctSpace = true)
                     maybeAutoCapitalizeEnglish()
@@ -1933,7 +2049,14 @@ class MsimeLiteService : InputMethodService() {
             KeyActionType.SPACE -> handleSpaceTap()
 
             KeyActionType.ENTER -> {
-                if (engineReady && currentState.composing) {
+                if (isVModeActive() || isChaiziActive()) {
+                    val cmd = if (currentState.candidates.isNotEmpty()) {
+                        EngineCommands.COMMIT_CANDIDATE
+                    } else {
+                        EngineCommands.CANCEL
+                    }
+                    runEngine { NativeEngine.command(cmd) }
+                } else if (engineReady && currentState.composing) {
                     val exitTemp = tempEnglishActive
                     if (exitTemp) tempEnglishActive = false
                     runEngine {
@@ -1951,6 +2074,9 @@ class MsimeLiteService : InputMethodService() {
 
             KeyActionType.LITERAL -> {
                 val text = key.label.ifEmpty { key.longPressText }
+                if (text.length == 1 && tryRouteCharToLocalMode(text[0])) {
+                    return
+                }
                 val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD
                 commitPendingAndThen {
                     commitTextSmart(
@@ -2028,6 +2154,10 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun handleCommaTap() {
+        if ((isVModeActive() || isChaiziActive()) && currentState.spellingSymbols.contains('\'')) {
+            runEngine { NativeEngine.inputChar('\'', false) }
+            return
+        }
         if (currentLayer == KeyboardLayer.ALPHA_EN || passwordField || !engineReady) {
             commitTextSmart(",", allowAutoSpace = false, allowEnPunctSpace = true)
             return
@@ -2060,6 +2190,9 @@ class MsimeLiteService : InputMethodService() {
         }
         val text = key.longPressText
         if (text.isNotEmpty()) {
+            if (text.length == 1 && tryRouteCharToLocalMode(text[0])) {
+                return
+            }
             val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD
             commitPendingAndThen {
                 commitTextSmart(
@@ -2239,7 +2372,8 @@ class MsimeLiteService : InputMethodService() {
         val spaceLabel = if (currentLayer == KeyboardLayer.ALPHA_EN) {
             "English"
         } else {
-            prefs.activeChineseSchemeLabel()
+            val base = prefs.activeChineseSchemeLabel()
+            if (prefs.traditionalChinese) "$base·繁" else base
         }
         val (enterIconRes, enterLabel) = when (currentImeAction) {
             EditorInfo.IME_ACTION_SEARCH -> R.drawable.ic_key_search to ""

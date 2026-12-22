@@ -12,6 +12,8 @@ import io.github.penghuichou.msime.lite.prefs.LitePrefs
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -151,37 +153,102 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
 
     private fun triggerSound(zone: KeyZone) {
         if (!soundsReady) return
-        val key = when (zone) {
-            KeyZone.MODIFIER -> KeyZone.LETTER
-            else -> zone
-        }
-        val id = soundIds[key] ?: return
+        val id = soundIds[zone] ?: soundIds[KeyZone.LETTER] ?: return
         val vol = (prefs.soundVolume / 100f).coerceIn(0.05f, 1.0f)
-        val rate = when (zone) {
-            KeyZone.MODIFIER -> 0.94f
-            else -> 1.0f
-        }
-        soundPool.play(id, vol, vol, 1, 0, rate)
+        soundPool.play(id, vol, vol, 1, 0, 1.0f)
     }
+
+    private data class ThockSpec(
+        val durationMs: Int,
+        val lpfHz: Double,
+        val hpfHz: Double,
+        val noiseDecay: Double,
+        val thumpStartHz: Double,
+        val thumpEndHz: Double,
+        val thumpDecay: Double,
+        val noiseMix: Double,
+        val thumpMix: Double,
+        val peakAmp: Double,
+        val seed: Int,
+    )
 
     private fun loadSynthesizedSounds() {
         runCatching { File(appContext.cacheDir, "msime_key_clicks_v2").deleteRecursively() }
-        val dir = File(appContext.cacheDir, "msime_key_clicks_v3").apply { mkdirs() }
+        runCatching { File(appContext.cacheDir, "msime_key_clicks_v3").deleteRecursively() }
+        val dir = File(appContext.cacheDir, "msime_key_clicks_v4").apply { mkdirs() }
+        // 对齐 Gboard 无音高沉闷触感声：二阶低通滤波宽带瞬态噪声 + 极短下扫低频敲击体，彻底消除纯正弦共振带来的“鼻音感”
         val specs = mapOf(
-            KeyZone.LETTER to Triple(1180.0, 420.0, 12),
-            KeyZone.SPACE to Triple(760.0, 260.0, 16),
-            KeyZone.BACKSPACE to Triple(1960.0, 960.0, 10),
-            KeyZone.ENTER to Triple(1380.0, 520.0, 16),
+            KeyZone.LETTER to ThockSpec(
+                durationMs = 10,
+                lpfHz = 740.0,
+                hpfHz = 95.0,
+                noiseDecay = 620.0,
+                thumpStartHz = 185.0,
+                thumpEndHz = 68.0,
+                thumpDecay = 680.0,
+                noiseMix = 0.65,
+                thumpMix = 0.35,
+                peakAmp = 23500.0,
+                seed = 0x1A2B3C4D,
+            ),
+            KeyZone.MODIFIER to ThockSpec(
+                durationMs = 10,
+                lpfHz = 640.0,
+                hpfHz = 90.0,
+                noiseDecay = 660.0,
+                thumpStartHz = 165.0,
+                thumpEndHz = 62.0,
+                thumpDecay = 700.0,
+                noiseMix = 0.62,
+                thumpMix = 0.38,
+                peakAmp = 21500.0,
+                seed = 0x2B3C4D5E,
+            ),
+            KeyZone.SPACE to ThockSpec(
+                durationMs = 12,
+                lpfHz = 520.0,
+                hpfHz = 75.0,
+                noiseDecay = 500.0,
+                thumpStartHz = 148.0,
+                thumpEndHz = 56.0,
+                thumpDecay = 540.0,
+                noiseMix = 0.56,
+                thumpMix = 0.44,
+                peakAmp = 24000.0,
+                seed = 0x3C4D5E6F,
+            ),
+            KeyZone.ENTER to ThockSpec(
+                durationMs = 12,
+                lpfHz = 650.0,
+                hpfHz = 85.0,
+                noiseDecay = 540.0,
+                thumpStartHz = 172.0,
+                thumpEndHz = 64.0,
+                thumpDecay = 580.0,
+                noiseMix = 0.60,
+                thumpMix = 0.40,
+                peakAmp = 24000.0,
+                seed = 0x4D5E6F7A,
+            ),
+            KeyZone.BACKSPACE to ThockSpec(
+                durationMs = 8,
+                lpfHz = 1820.0,
+                hpfHz = 360.0,
+                noiseDecay = 900.0,
+                thumpStartHz = 270.0,
+                thumpEndHz = 120.0,
+                thumpDecay = 1050.0,
+                noiseMix = 0.80,
+                thumpMix = 0.20,
+                peakAmp = 23500.0,
+                seed = 0x5E6F7A8B,
+            ),
         )
         runCatching {
             for ((zone, spec) in specs) {
                 val wavFile = File(dir, "click_${zone.name.lowercase()}.wav")
                 if (!wavFile.isFile || wavFile.length() < 64) {
-                    if (zone == KeyZone.BACKSPACE) {
-                        writeCrispBackspaceWav(wavFile, spec.first, spec.second, spec.third)
-                    } else {
-                        writeClickWav(wavFile, spec.first, spec.second, spec.third)
-                    }
+                    writeMutedThockWav(wavFile, spec)
                 }
                 soundIds[zone] = soundPool.load(wavFile.absolutePath, 1)
             }
@@ -189,45 +256,68 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
         }
     }
 
-    /** 对齐 Gboard 删除键清脆高音短促点击声（快起音 + 高频谐波 + 迅速衰减） */
-    private fun writeCrispBackspaceWav(file: File, highHz: Double, midHz: Double, durationMs: Int) {
+    /**
+     * 合成 Gboard 风格无音高敲击声：
+     * 1) 确定性白噪声经串联二阶低通 + 一阶高通塑形，模拟指腹敲击哑光键帽的短促瞬态
+     * 2) 叠加极短下扫低频闷击体（无持续中高频正弦共振），获得温暖沉闷的手感
+     */
+    private fun writeMutedThockWav(file: File, spec: ThockSpec) {
         val sampleRate = 44100
-        val numSamples = (sampleRate * durationMs) / 1000
-        val pcm = ByteArray(numSamples * 2)
-        for (i in 0 until numSamples) {
-            val t = i.toDouble() / sampleRate
-            val attack = (i / 8.0).coerceAtMost(1.0)
-            val envSnap = exp(-t * 920.0)
-            val envHigh = exp(-t * 580.0)
-            val envMid = exp(-t * 380.0)
-            val wave = (
-                0.58 * envHigh * sin(2.0 * PI * highHz * t) +
-                    0.28 * envMid * sin(2.0 * PI * midHz * t) +
-                    0.14 * envSnap * sin(2.0 * PI * 3350.0 * t)
-                ) * attack
-            val sample = (wave * 25500.0).toInt().coerceIn(-32767, 32767)
-            pcm[i * 2] = (sample and 0xFF).toByte()
-            pcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
-        }
-        writeWavFile(file, sampleRate, pcm)
-    }
+        val numSamples = (sampleRate * spec.durationMs) / 1000
+        val raw = DoubleArray(numSamples)
+        val lpfAlpha = 1.0 - exp(-2.0 * PI * spec.lpfHz / sampleRate)
+        val hpfAlpha = exp(-2.0 * PI * spec.hpfHz / sampleRate)
 
-    private fun writeClickWav(file: File, highHz: Double, lowHz: Double, durationMs: Int) {
-        val sampleRate = 44100
-        val numSamples = (sampleRate * durationMs) / 1000
-        val pcm = ByteArray(numSamples * 2)
+        var rng = spec.seed
+        var lp1 = 0.0
+        var lp2 = 0.0
+        var prevLp2 = 0.0
+        var hp = 0.0
+        var phase = 0.0
+        var maxAbs = 1e-6
+
+        val attackSamples = 12.0
+        val fadeStart = (numSamples * 0.72).toInt().coerceAtLeast(1)
+        val fadeLen = (numSamples - fadeStart).coerceAtLeast(1)
+
         for (i in 0 until numSamples) {
             val t = i.toDouble() / sampleRate
-            val attack = (i / 18.0).coerceAtMost(1.0)
-            val envHigh = exp(-t * 420.0)
-            val envLow = exp(-t * 210.0)
-            val wave = (
-                0.55 * envHigh * sin(2.0 * PI * highHz * t) +
-                    0.45 * envLow * sin(2.0 * PI * lowHz * t)
-                ) * attack
-            val sample = (wave * 24000.0).toInt().coerceIn(-32767, 32767)
-            pcm[i * 2] = (sample and 0xFF).toByte()
-            pcm[i * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
+            // Xorshift32 确定性白噪声 [-1.0, 1.0]
+            rng = rng xor (rng shl 13)
+            rng = rng xor (rng ushr 17)
+            rng = rng xor (rng shl 5)
+            val white = (rng.toDouble() / Int.MAX_VALUE.toDouble()).coerceIn(-1.0, 1.0)
+
+            lp1 += lpfAlpha * (white - lp1)
+            lp2 += lpfAlpha * (lp1 - lp2)
+            hp = hpfAlpha * (hp + lp2 - prevLp2)
+            prevLp2 = lp2
+
+            val noiseEnv = exp(-t * spec.noiseDecay)
+            val thumpEnv = exp(-t * spec.thumpDecay)
+            val instFreq = spec.thumpEndHz + (spec.thumpStartHz - spec.thumpEndHz) * exp(-t * 480.0)
+            phase += 2.0 * PI * instFreq / sampleRate
+
+            val attack = (i / attackSamples).coerceAtMost(1.0)
+            val tail = if (i >= fadeStart) {
+                val p = (i - fadeStart).toDouble() / fadeLen.toDouble()
+                0.5 * (1.0 + cos(PI * p))
+            } else {
+                1.0
+            }
+
+            val sampleVal = (spec.noiseMix * hp * noiseEnv * 2.6 + spec.thumpMix * sin(phase) * thumpEnv) * attack * tail
+            raw[i] = sampleVal
+            val a = abs(sampleVal)
+            if (a > maxAbs) maxAbs = a
+        }
+
+        val scale = spec.peakAmp / maxAbs
+        val pcm = ByteArray(numSamples * 2)
+        for (i in 0 until numSamples) {
+            val s = (raw[i] * scale).toInt().coerceIn(-32767, 32767)
+            pcm[i * 2] = (s and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
         }
         writeWavFile(file, sampleRate, pcm)
     }

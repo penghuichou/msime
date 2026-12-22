@@ -218,6 +218,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderHome() {
         val schemeSub = buildString {
             append(prefs.activeChineseSchemeLabel())
+            if (prefs.traditionalChinese) append(" · 繁体")
             if (prefs.mixedEmoji) append(" · Emoji")
             if (prefs.mixedEnglish) append(" · 英混(${prefs.englishMinLen}字)")
         }
@@ -344,6 +345,10 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         contentColumn.addView(buildSectionCard { box ->
+            box.addView(buildSwitchRow("输出繁体中文", "开启后候选与上屏自动转为繁体，可在功能抽屉一键切换", prefs.traditionalChinese) {
+                prefs.traditionalChinese = it
+            })
+            box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("双拼预编辑显示原始按键", "显示 ni'hc 而非展开全拼", prefs.shuangpinPreeditRaw) {
                 prefs.shuangpinPreeditRaw = it
             })

@@ -25,6 +25,9 @@ enum class ToolbarTool(
     ONE_HANDED("one_handed", "单手模式", R.drawable.ic_toolbar_one_handed, false),
     INPUT_SCHEME("scheme", "输入方案", R.drawable.ic_toolbar_scheme, true),
     LANG_TOGGLE("lang", "中/英切换", R.drawable.ic_toolbar_lang, false),
+    TRADITIONAL("traditional", "简繁切换", R.drawable.ic_toolbar_traditional, false),
+    NUM_CONVERT("num_convert", "数字转换", R.drawable.ic_toolbar_num_convert, false),
+    CHAIZI("chaizi", "拆字反查", R.drawable.ic_toolbar_chaizi, false),
     DIRECT_HELPCODE("direct_helpcode", "直接辅助", R.drawable.ic_settings_helpcode, false),
     COMMA_NARROW("comma_narrow", "逗号收缩", R.drawable.ic_settings_tune, false),
     ;

@@ -140,11 +140,19 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
-    /** 中英混合词与护栏版中英整句混输（如 C盘 / UP主 / docker容器，默认开） */
+    /** 中英混合词与护栏版中英整句混输（如 C盘 / UP主 / B站 / docker容器，默认开） */
     var mixedCjkEnglish: Boolean
         get() = prefs.getBoolean(KEY_MIXED_CJK_ENGLISH, true)
         set(value) {
             prefs.edit().putBoolean(KEY_MIXED_CJK_ENGLISH, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** 输出繁体中文开关（默认关闭，输出简体） */
+    var traditionalChinese: Boolean
+        get() = prefs.getBoolean(KEY_TRADITIONAL_CHINESE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TRADITIONAL_CHINESE, value).apply()
             bumpConfigVersion()
         }
 
@@ -626,6 +634,7 @@ class LitePrefs(context: Context) {
         put("autocorrectTransposition", autocorrectTransposition)
         put("autocorrectNeighbor", autocorrectNeighbor)
         put("autocorrectMissingExtra", autocorrectMissingExtra)
+        put("traditionalChinese", traditionalChinese)
     }.toString()
 
     companion object {
@@ -685,6 +694,7 @@ class LitePrefs(context: Context) {
         private const val KEY_MIXED_EMOJI = "mixed_emoji"
         private const val KEY_MIXED_ENGLISH = "mixed_english"
         private const val KEY_MIXED_CJK_ENGLISH = "mixed_cjk_english"
+        private const val KEY_TRADITIONAL_CHINESE = "traditional_chinese"
         private const val KEY_ENGLISH_MIN_LEN = "english_min_len"
         private const val KEY_FREQUENCY_MODE = "frequency_mode"
         private const val KEY_FREQUENCY_TRIGGER_COUNT = "frequency_trigger_count"
