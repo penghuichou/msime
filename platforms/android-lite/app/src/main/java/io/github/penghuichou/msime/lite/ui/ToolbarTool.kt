@@ -60,5 +60,23 @@ enum class ToolbarTool(
             }
             return result
         }
+
+        /** 按用户自定义顺序生成抽屉内未固定工具列表，自动补齐新增工具并剔除已固定到工具栏的项 */
+        fun sanitizeDrawerOrder(ids: List<String>, pinned: List<ToolbarTool>): List<ToolbarTool> {
+            val pinnedSet = pinned.toSet()
+            val result = ArrayList<ToolbarTool>(entries.size)
+            for (raw in ids) {
+                val tool = fromId(raw) ?: continue
+                if (tool !in pinnedSet && tool !in result) {
+                    result.add(tool)
+                }
+            }
+            for (fallback in entries) {
+                if (fallback !in pinnedSet && fallback !in result) {
+                    result.add(fallback)
+                }
+            }
+            return result
+        }
     }
 }

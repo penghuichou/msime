@@ -19,9 +19,9 @@ on:
         default: true
         type: boolean
       version_name:
-        description: 'APK 基础版本号（如 0.9.6，Release 将自动附加时间戳编号）'
+        description: 'APK 基础版本号（如 0.9.7，Release 将自动附加时间戳编号）'
         required: false
-        default: '0.9.6'
+        default: '0.9.7'
         type: string
   workflow_call:
     inputs:
@@ -36,7 +36,7 @@ on:
         type: boolean
       version_name:
         required: false
-        default: '0.9.6'
+        default: '0.9.7'
         type: string
       release_note_extra:
         required: false
@@ -59,6 +59,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.checkout_ref || '' }}
+          fetch-depth: 30
+          fetch-tags: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -296,7 +298,7 @@ jobs:
       - name: Build MSIME Lite Release APK
         id: build
         env:
-          BASE_VERSION: ${{ inputs.version_name || '0.9.6' }}
+          BASE_VERSION: ${{ inputs.version_name || '0.9.7' }}
           KEYSTORE_B64: ${{ secrets.MSIME_LITE_KEYSTORE_BASE64 }}
           MSIME_LITE_KEYSTORE_PASSWORD: ${{ secrets.MSIME_LITE_KEYSTORE_PASSWORD }}
           MSIME_LITE_KEY_ALIAS: ${{ secrets.MSIME_LITE_KEY_ALIAS }}
@@ -361,7 +363,16 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${TARGET_SHA:0:7}"
-          NOTES="MSIME Lite 自动构建发布（commit \`${SHORT_SHA}\`）。支持 Obtainium 直接追踪更新安装。"
+          PREV_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG_NAME" ] && git rev-parse --verify "refs/tags/${PREV_TAG}^{commit}" >/dev/null 2>&1; then
+            CHANGELOG=$(git log --no-merges --max-count=20 --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" || true)
+          else
+            CHANGELOG=$(git log --no-merges -n 1 --pretty=format:'- %s (`%h`)' HEAD || true)
+          fi
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG=$(git log -n 1 --pretty=format:'- %s (`%h`)' HEAD || true)
+          fi
+          NOTES=$(printf '### 更新内容\n%s\n\n---\nMSIME Lite 自动构建发布（commit `%s`），支持 Obtainium 自动追踪更新安装。' "$CHANGELOG" "$SHORT_SHA")
           if [ -n "$RELEASE_NOTE_EXTRA" ]; then
             NOTES="$(printf '%s\n\n%s' "$NOTES" "$RELEASE_NOTE_EXTRA")"
           fi

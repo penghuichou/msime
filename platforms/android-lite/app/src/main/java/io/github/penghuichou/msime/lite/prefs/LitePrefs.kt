@@ -439,6 +439,16 @@ class LitePrefs(context: Context) {
                 .apply()
         }
 
+    /** 功能抽屉内工具的自定义排序（与顶部 5 槽配合支持抽屉内拖拽换位与双向互换） */
+    var drawerToolOrderIds: List<String>
+        get() {
+            val raw = prefs.getString(KEY_DRAWER_TOOL_ORDER, "") ?: ""
+            return raw.split(",").filter { it.isNotBlank() }
+        }
+        set(value) {
+            prefs.edit().putString(KEY_DRAWER_TOOL_ORDER, value.joinToString(",")).apply()
+        }
+
     fun getRecentEmojis(): List<String> {
         val raw = prefs.getString(KEY_RECENT_EMOJIS, DEFAULT_RECENT_EMOJIS) ?: DEFAULT_RECENT_EMOJIS
         return raw.split("|").filter { it.isNotEmpty() }
@@ -790,6 +800,7 @@ class LitePrefs(context: Context) {
         private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
         private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"
         private const val KEY_TOOLBAR_TOOLS = "toolbar_tools"
+        private const val KEY_DRAWER_TOOL_ORDER = "drawer_tool_order"
         private const val KEY_TOOLBAR_MIGRATED_EMOJI_V1 = "toolbar_migrated_emoji_v1"
         private const val KEY_RECENT_EMOJIS = "recent_emojis"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history"

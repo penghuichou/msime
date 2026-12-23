@@ -152,10 +152,13 @@ class MsimeLiteService : InputMethodService() {
     private var cachedBgStamp: Long = -1L
 
     private var pinnedTools: MutableList<ToolbarTool> = ToolbarTool.DEFAULT_PINNED.toMutableList()
+    private var drawerTools: MutableList<ToolbarTool> =
+        ToolbarTool.sanitizeDrawerOrder(emptyList(), ToolbarTool.DEFAULT_PINNED).toMutableList()
     private var dragGhostView: View? = null
     private var draggingTool: ToolbarTool? = null
     private var draggingFromSlot: Int = -1
     private var lastHighlightedDropSlot: Int = -1
+    private var lastHighlightedDrawerTool: ToolbarTool? = null
 
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val clipboardExecutor = Executors.newSingleThreadExecutor()
@@ -205,7 +208,7 @@ class MsimeLiteService : InputMethodService() {
         palette = MonetPalette.resolve(this)
         candidateActionPopup = CandidateActionPopup(this)
         keyboardPickerDialog = KeyboardPickerDialog(this, feedback)
-        pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
+        reloadToolOrders()
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboardManager?.addPrimaryClipChangedListener(clipListener) }
         bootstrapEngineAsync()
@@ -398,7 +401,7 @@ class MsimeLiteService : InputMethodService() {
 
     override fun onCreateInputView(): View {
         palette = MonetPalette.resolve(this)
-        pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
+        reloadToolOrders()
 
         configureEdgeToEdgeWindow()
 
@@ -881,7 +884,7 @@ class MsimeLiteService : InputMethodService() {
         rightOneHandedStrip?.visibility = if (mode == LitePrefs.ONE_HANDED_LEFT) View.VISIBLE else View.GONE
         styleOneHandedStrip(leftOneHandedStrip)
         styleOneHandedStrip(rightOneHandedStrip)
-        quickMenuPanel?.refresh(pinnedTools, activeOverlay == ActiveOverlay.QUICK_MENU_EDIT, currentLayer == KeyboardLayer.ALPHA_EN)
+        refreshQuickMenuPanel()
     }
 
     private fun applyCustomBackground() {
@@ -1024,11 +1027,7 @@ class MsimeLiteService : InputMethodService() {
                 prefs.traditionalChinese = !prefs.traditionalChinese
                 syncConfigIfChanged()
                 refreshKeyboardRows()
-                quickMenuPanel?.refresh(
-                    pinnedTools,
-                    activeOverlay == ActiveOverlay.QUICK_MENU_EDIT,
-                    lastAlphaLayer == KeyboardLayer.ALPHA_EN
-                )
+                refreshQuickMenuPanel()
                 val msg = if (prefs.traditionalChinese) "已切换为繁体输出" else "已切换为简体输出"
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
@@ -1050,7 +1049,7 @@ class MsimeLiteService : InputMethodService() {
                 }
                 syncConfigIfChanged()
                 refreshKeyboardRows()
-                quickMenuPanel?.refresh(pinnedTools, activeOverlay == ActiveOverlay.QUICK_MENU_EDIT, currentLayer == KeyboardLayer.ALPHA_EN)
+                refreshQuickMenuPanel()
                 val msg = if (prefs.helpcodeEnabled && prefs.directHelpcode) "直接辅助已开启" else "直接辅助已关闭"
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
@@ -1065,7 +1064,7 @@ class MsimeLiteService : InputMethodService() {
                 }
                 syncConfigIfChanged()
                 refreshKeyboardRows()
-                quickMenuPanel?.refresh(pinnedTools, activeOverlay == ActiveOverlay.QUICK_MENU_EDIT, currentLayer == KeyboardLayer.ALPHA_EN)
+                refreshQuickMenuPanel()
                 val msg = if (prefs.helpcodeEnabled && prefs.directHelpcode && prefs.commaNarrowing) "逗号四码收缩已开启" else "逗号四码收缩已关闭"
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
@@ -1345,7 +1344,21 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
-    // ---- In-window Drag & Drop for Toolbar Customization ----
+    // ---- In-window Drag & Drop for Toolbar & Drawer Customization ----
+
+    private fun reloadToolOrders() {
+        pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
+        drawerTools = ToolbarTool.sanitizeDrawerOrder(prefs.drawerToolOrderIds, pinnedTools).toMutableList()
+    }
+
+    private fun refreshQuickMenuPanel(isEditMode: Boolean = activeOverlay == ActiveOverlay.QUICK_MENU_EDIT) {
+        quickMenuPanel?.refresh(
+            pinned = pinnedTools,
+            drawerOrder = drawerTools,
+            isEditMode = isEditMode,
+            isEnglishMode = lastAlphaLayer == KeyboardLayer.ALPHA_EN,
+        )
+    }
 
     private fun beginToolDrag(tool: ToolbarTool, fromSlot: Int, rawX: Float, rawY: Float) {
         val container = imeContainer ?: return
@@ -1354,6 +1367,7 @@ class MsimeLiteService : InputMethodService() {
         draggingTool = tool
         draggingFromSlot = fromSlot
         lastHighlightedDropSlot = -1
+        lastHighlightedDrawerTool = null
         feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
 
         if (fromSlot >= 0) {
@@ -1419,44 +1433,123 @@ class MsimeLiteService : InputMethodService() {
                 feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
             }
         }
+
+        if (hitSlot >= 0) {
+            if (lastHighlightedDrawerTool != null) {
+                lastHighlightedDrawerTool = null
+                quickMenuPanel?.setHighlightedDrawerTool(null)
+            }
+            return
+        }
+
+        // 手指位于抽屉区域时，支持贴边自动翻页及目标胶囊实时高亮（支持抽屉内排序与工具栏→抽屉互换）
+        if (quickMenuPanel?.maybeAutoFlipPageForDrag(rawX, rawY) == true) {
+            feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
+        }
+        val hitDrawer = quickMenuPanel?.findHoveredDrawerTool(rawX, rawY)?.takeIf { it != draggingTool }
+        if (hitDrawer != lastHighlightedDrawerTool) {
+            lastHighlightedDrawerTool = hitDrawer
+            quickMenuPanel?.setHighlightedDrawerTool(hitDrawer)
+            if (hitDrawer != null) {
+                feedback.performFeedback(FeedbackManager.KeyZone.SLIDE_TICK)
+            }
+        }
     }
 
     private fun endToolDrag(rawX: Float, rawY: Float, cancelled: Boolean) {
         val tool = draggingTool
         val fromSlot = draggingFromSlot
         val hitSlot = if (cancelled) -1 else findHoveredToolbarSlot(rawX, rawY)
+        val hitDrawer = if (cancelled || hitSlot >= 0) {
+            null
+        } else {
+            quickMenuPanel?.findHoveredDrawerTool(rawX, rawY)?.takeIf { it != tool }
+        }
+        val droppedInDrawerArea = !cancelled &&
+            hitSlot < 0 &&
+            quickMenuPanel?.getDrawerBoundsOnScreen()?.contains(rawX.toInt(), rawY.toInt()) == true
 
         removeDragGhost()
         draggingTool = null
         draggingFromSlot = -1
         lastHighlightedDropSlot = -1
+        lastHighlightedDrawerTool = null
         candidateBar?.setHighlightedDropSlot(-1)
         candidateBar?.setDraggingSlot(-1)
+        quickMenuPanel?.setHighlightedDrawerTool(null)
         quickMenuPanel?.setDraggingTool(null)
 
-        if (!cancelled && tool != null && hitSlot in pinnedTools.indices) {
+        if (cancelled || tool == null) return
+
+        var changed = false
+        if (hitSlot in pinnedTools.indices) {
             if (fromSlot in pinnedTools.indices) {
+                // 工具栏内部左右排序
                 if (fromSlot != hitSlot) {
                     val moved = pinnedTools.removeAt(fromSlot)
                     pinnedTools.add(hitSlot, moved)
-                    persistAndRefreshToolbar()
+                    changed = true
                 }
             } else {
+                // 抽屉 → 工具栏：替换目标槽位，原工具栏图标放回抽屉中被拖走的位置
+                val displaced = pinnedTools[hitSlot]
                 pinnedTools[hitSlot] = tool
-                persistAndRefreshToolbar()
+                val drawerIdx = drawerTools.indexOf(tool)
+                if (drawerIdx >= 0) {
+                    drawerTools[drawerIdx] = displaced
+                } else {
+                    drawerTools.add(0, displaced)
+                }
+                changed = true
+            }
+        } else if (hitDrawer != null) {
+            if (fromSlot in pinnedTools.indices) {
+                // 工具栏 → 抽屉指定胶囊：双向互换位置
+                val drawerIdx = drawerTools.indexOf(hitDrawer)
+                pinnedTools[fromSlot] = hitDrawer
+                if (drawerIdx >= 0) {
+                    drawerTools[drawerIdx] = tool
+                } else {
+                    drawerTools.add(0, tool)
+                }
+                changed = true
+            } else {
+                // 抽屉内部拖拽排序（含跨页排序）
+                val fromIdx = drawerTools.indexOf(tool)
+                val toIdx = drawerTools.indexOf(hitDrawer)
+                if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                    val moved = drawerTools.removeAt(fromIdx)
+                    drawerTools.add(toIdx, moved)
+                    changed = true
+                }
+            }
+        } else if (fromSlot in pinnedTools.indices && droppedInDrawerArea && drawerTools.isNotEmpty()) {
+            // 工具栏图标拖放到抽屉空白处：与抽屉首位功能互换，将原工具栏图标移入抽屉末尾
+            val replacement = drawerTools.removeAt(0)
+            pinnedTools[fromSlot] = replacement
+            drawerTools.add(tool)
+            changed = true
+        }
+
+        if (changed) {
+            drawerTools = ToolbarTool.sanitizeDrawerOrder(drawerTools.map { it.id }, pinnedTools).toMutableList()
+            prefs.toolbarToolIds = pinnedTools.map { it.id }
+            prefs.drawerToolOrderIds = drawerTools.map { it.id }
+            // 延迟到当前 ACTION_UP 触摸分发完全结束后再重建视图树，彻底避免 ViewGroup 触摸目标被同步移除引发异常
+            mainHandler.post {
+                feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
+                candidateBar?.setPinnedTools(pinnedTools)
+                refreshQuickMenuPanel()
             }
         }
     }
 
     private fun persistAndRefreshToolbar() {
         prefs.toolbarToolIds = pinnedTools.map { it.id }
+        prefs.drawerToolOrderIds = drawerTools.map { it.id }
         feedback.performFeedback(FeedbackManager.KeyZone.MODIFIER)
         candidateBar?.setPinnedTools(pinnedTools)
-        quickMenuPanel?.refresh(
-            pinned = pinnedTools,
-            isEditMode = activeOverlay == ActiveOverlay.QUICK_MENU_EDIT,
-            isEnglishMode = currentLayer == KeyboardLayer.ALPHA_EN,
-        )
+        refreshQuickMenuPanel()
     }
 
     private fun findHoveredToolbarSlot(rawX: Float, rawY: Float): Int {
@@ -1563,7 +1656,7 @@ class MsimeLiteService : InputMethodService() {
         applyRootBottomPadding()
         syncFixedBodyHeight()
         candidateBar?.setCandidateFontSizeSp(prefs.candidateFontSizeSp)
-        pinnedTools = ToolbarTool.sanitizePinned(prefs.toolbarToolIds).toMutableList()
+        reloadToolOrders()
         candidateBar?.setPinnedTools(pinnedTools)
 
         val nextPkg = info?.packageName.orEmpty()
@@ -2410,8 +2503,8 @@ class MsimeLiteService : InputMethodService() {
         when (activeOverlay) {
             ActiveOverlay.EMOJI -> emojiPanel?.refreshRecent()
             ActiveOverlay.CLIPBOARD -> clipboardPanel?.refresh()
-            ActiveOverlay.QUICK_MENU -> quickMenuPanel?.refresh(pinnedTools, isEditMode = false, isEnglishMode = lastAlphaLayer == KeyboardLayer.ALPHA_EN)
-            ActiveOverlay.QUICK_MENU_EDIT -> quickMenuPanel?.refresh(pinnedTools, isEditMode = true, isEnglishMode = lastAlphaLayer == KeyboardLayer.ALPHA_EN)
+            ActiveOverlay.QUICK_MENU -> refreshQuickMenuPanel(isEditMode = false)
+            ActiveOverlay.QUICK_MENU_EDIT -> refreshQuickMenuPanel(isEditMode = true)
             ActiveOverlay.TEXT_EDIT -> textEditingPanel?.resetState()
             ActiveOverlay.SCHEME_SWITCHER -> schemeSwitcherPanel?.refresh(lastAlphaLayer == KeyboardLayer.ALPHA_EN)
             ActiveOverlay.RESIZE -> resizeOverlay?.refreshInfo()

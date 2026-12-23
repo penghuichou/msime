@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -28,7 +29,7 @@ import kotlin.math.roundToInt
 /**
  * Pixel Gboard 风格功能抽屉（支持左右整页滑动翻页，每页固定 6 个功能，3 行 × 2 列）：
  * - 普通模式：每页 6 枚圆角胶囊按钮 + 底部居中分页指示点 + 右下角 [✎] 编辑按钮
- * - 编辑模式：顶部提示“按住并拖动即可自定义”，支持左右翻页浏览全部页，同时长按或向上拖出胶囊即可放入顶部 5 槽工具栏
+ * - 编辑模式：支持左右翻页，支持抽屉内自由拖拽排序、拖到顶部 5 槽工具栏、以及把工具栏图标拖回抽屉互换
  */
 class QuickMenuPanelView(
     context: Context,
@@ -44,11 +45,20 @@ class QuickMenuPanelView(
         fun onDragEnd(rawX: Float, rawY: Float, cancelled: Boolean)
     }
 
+    private data class PillRefs(
+        val pageIndex: Int,
+        val container: LinearLayout,
+        val icon: ImageView,
+        val title: TextView,
+        val chevron: ImageView?,
+    )
+
     companion object {
         private const val ITEMS_PER_PAGE = 6
         private const val ROWS_PER_PAGE = 3
         private const val COLS_PER_PAGE = 2
         private const val EDIT_LONG_PRESS_MS = 180L
+        private const val EDGE_FLIP_DELAY_MS = 450L
     }
 
     var listener: Listener? = null
@@ -57,16 +67,22 @@ class QuickMenuPanelView(
     private var palette = MonetPalette.resolve(context)
     private var editMode = false
     private var pinnedTools: List<ToolbarTool> = ToolbarTool.DEFAULT_PINNED
+    private var drawerTools: List<ToolbarTool> = ToolbarTool.sanitizeDrawerOrder(emptyList(), ToolbarTool.DEFAULT_PINNED)
     private var englishMode = false
     private var draggingTool: ToolbarTool? = null
+    private var highlightedDrawerTool: ToolbarTool? = null
     private var currentPage = 0
     private var pageCount = 1
+    private var edgeHoverDir = 0
+    private var edgeHoverStartMs = 0L
+
+    private val pillViewsByTool = LinkedHashMap<ToolbarTool, PillRefs>()
 
     private val hintText = TextView(context).apply {
         text = "按住并拖动即可自定义"
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setPadding(0, dp(2), 0, dp(6))
+        setPadding(0, dp(2), 0, dp(4))
         visibility = View.GONE
     }
 
@@ -106,12 +122,16 @@ class QuickMenuPanelView(
     }
 
     private val footerContainer = FrameLayout(context).apply {
-        setPadding(dp(10), dp(2), dp(10), dp(6))
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        clipToPadding = false
+        clipChildren = false
     }
 
     init {
         orientation = VERTICAL
         setPadding(dp(8), dp(4), dp(8), dp(2))
+        clipToPadding = false
+        clipChildren = false
 
         addView(hintText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(pager, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -128,7 +148,8 @@ class QuickMenuPanelView(
             editBtn,
             FrameLayout.LayoutParams(dp(54), dp(32), Gravity.END or Gravity.CENTER_VERTICAL)
         )
-        addView(footerContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)))
+        // 高度 44dp - 上下 4dp 内边距 = 36dp，给 32dp 胶囊描边留足上下余量，彻底避免描边被裁切
+        addView(footerContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
 
         applyPalette(palette)
     }
@@ -144,30 +165,122 @@ class QuickMenuPanelView(
             cornerRadius = 16f * density
             setColor(Color.TRANSPARENT)
             setStroke(
-                (1.2f * density).toInt().coerceAtLeast(1),
-                ColorUtils.setAlphaComponent(newPalette.keyText, 120)
+                (1.5f * density).toInt().coerceAtLeast(2),
+                ColorUtils.setAlphaComponent(newPalette.keyText, 130)
             )
         }
         render()
     }
 
-    fun refresh(pinned: List<ToolbarTool>, isEditMode: Boolean, isEnglishMode: Boolean) {
+    fun refresh(
+        pinned: List<ToolbarTool>,
+        drawerOrder: List<ToolbarTool>,
+        isEditMode: Boolean,
+        isEnglishMode: Boolean,
+    ) {
         pinnedTools = pinned
+        drawerTools = drawerOrder
         editMode = isEditMode
         englishMode = isEnglishMode
         draggingTool = null
+        highlightedDrawerTool = null
+        edgeHoverDir = 0
         render()
     }
 
+    /**
+     * 仅就地更新现有胶囊的透明度与高亮状态，严禁在拖拽触摸期间调用 render()/removeAllViews()，
+     * 否则正在接收触摸事件的视图会被瞬间从视图树移除，导致手势中断甚至进程崩溃。
+     */
     fun setDraggingTool(tool: ToolbarTool?) {
+        if (draggingTool == tool) return
         draggingTool = tool
-        render()
+        if (tool == null) {
+            edgeHoverDir = 0
+        }
+        updateAllPillVisuals()
     }
 
-    fun getDrawerBoundsInWindow(): Rect {
+    fun setHighlightedDrawerTool(tool: ToolbarTool?) {
+        if (highlightedDrawerTool == tool) return
+        highlightedDrawerTool = tool
+        updateAllPillVisuals()
+    }
+
+    fun getDrawerBoundsOnScreen(): Rect {
         val loc = IntArray(2)
-        pager.getLocationInWindow(loc)
+        pager.getLocationOnScreen(loc)
         return Rect(loc[0], loc[1], loc[0] + pager.width, loc[1] + pager.height)
+    }
+
+    /** 查找手指当前悬停在当前页的哪枚抽屉胶囊上（支持抽屉内排序与工具栏→抽屉互换） */
+    fun findHoveredDrawerTool(rawX: Float, rawY: Float): ToolbarTool? {
+        val loc = IntArray(2)
+        for ((tool, refs) in pillViewsByTool) {
+            if (refs.pageIndex != currentPage) continue
+            val v = refs.container
+            if (!v.isAttachedToWindow || v.width <= 0 || v.height <= 0) continue
+            v.getLocationOnScreen(loc)
+            if (rawX >= loc[0] && rawX <= loc[0] + v.width && rawY >= loc[1] && rawY <= loc[1] + v.height) {
+                return tool
+            }
+        }
+        return null
+    }
+
+    /** 拖拽过程中手指贴近抽屉左右边缘并停留约 450ms 时自动翻页，支持跨页排序 */
+    fun maybeAutoFlipPageForDrag(rawX: Float, rawY: Float): Boolean {
+        if (pageCount <= 1) return false
+        val bounds = getDrawerBoundsOnScreen()
+        if (rawY < bounds.top || rawY > bounds.bottom) {
+            edgeHoverDir = 0
+            return false
+        }
+        val edgeZonePx = dp(28)
+        val dir = when {
+            rawX <= bounds.left + edgeZonePx && currentPage > 0 -> -1
+            rawX >= bounds.right - edgeZonePx && currentPage < pageCount - 1 -> 1
+            else -> 0
+        }
+        if (dir == 0) {
+            edgeHoverDir = 0
+            return false
+        }
+        val now = SystemClock.uptimeMillis()
+        if (dir != edgeHoverDir) {
+            edgeHoverDir = dir
+            edgeHoverStartMs = now
+            return false
+        }
+        if (now - edgeHoverStartMs >= EDGE_FLIP_DELAY_MS) {
+            edgeHoverStartMs = now
+            pager.snapToPage(currentPage + dir, animated = true)
+            return true
+        }
+        return false
+    }
+
+    private fun stylePill(tool: ToolbarTool, refs: PillRefs) {
+        val isDragging = tool == draggingTool
+        val isDropTarget = tool == highlightedDrawerTool && !isDragging
+        refs.container.alpha = if (isDragging) 0.35f else 1f
+        refs.container.background = GradientDrawable().apply {
+            cornerRadius = 24f * density
+            setColor(if (isDropTarget) palette.chipActiveBg else palette.keyNormalBg)
+            if (isDropTarget) {
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), palette.candidateFirstText)
+            }
+        }
+        val fg = if (isDropTarget) palette.chipActiveFg else palette.keyText
+        refs.icon.setColorFilter(fg)
+        refs.title.setTextColor(fg)
+        refs.chevron?.setColorFilter(if (isDropTarget) palette.chipActiveFg else palette.toolbarIcon)
+    }
+
+    private fun updateAllPillVisuals() {
+        for ((tool, refs) in pillViewsByTool) {
+            stylePill(tool, refs)
+        }
     }
 
     private fun render() {
@@ -189,7 +302,7 @@ class QuickMenuPanelView(
         val trayPad = if (editMode) dp(6) else dp(2)
         pager.setPadding(trayPad, trayPad, trayPad, trayPad)
 
-        val unpinned = ToolbarTool.entries.filter { it !in pinnedTools }
+        val unpinned = drawerTools.filter { it !in pinnedTools }
         val chunks = if (unpinned.isEmpty()) {
             listOf(emptyList())
         } else {
@@ -199,11 +312,12 @@ class QuickMenuPanelView(
         currentPage = currentPage.coerceIn(0, pageCount - 1)
 
         pagesContainer.removeAllViews()
+        pillViewsByTool.clear()
         val viewportW = pager.viewportWidth()
         val viewportH = pager.viewportHeight()
 
-        for (pageTools in chunks) {
-            val pageView = buildPageGrid(pageTools)
+        chunks.forEachIndexed { pageIdx, pageTools ->
+            val pageView = buildPageGrid(pageIdx, pageTools)
             val lp = LayoutParams(
                 if (viewportW > 0) viewportW else LayoutParams.MATCH_PARENT,
                 if (viewportH > 0) viewportH else LayoutParams.MATCH_PARENT
@@ -216,7 +330,7 @@ class QuickMenuPanelView(
         renderPageDots()
     }
 
-    private fun buildPageGrid(pageTools: List<ToolbarTool>): LinearLayout {
+    private fun buildPageGrid(pageIdx: Int, pageTools: List<ToolbarTool>): LinearLayout {
         val pageCol = LinearLayout(context).apply {
             orientation = VERTICAL
         }
@@ -230,7 +344,7 @@ class QuickMenuPanelView(
                     setMargins(dp(4), dp(4), dp(4), dp(4))
                 }
                 if (idx < pageTools.size) {
-                    row.addView(buildToolPill(pageTools[idx]), cellLp)
+                    row.addView(buildToolPill(pageIdx, pageTools[idx]), cellLp)
                 } else {
                     row.addView(View(context), cellLp)
                 }
@@ -276,7 +390,7 @@ class QuickMenuPanelView(
         }
     }
 
-    private fun buildToolPill(tool: ToolbarTool): LinearLayout {
+    private fun buildToolPill(pageIdx: Int, tool: ToolbarTool): LinearLayout {
         val statusSuffix = when (tool) {
             ToolbarTool.DIRECT_HELPCODE -> if (prefs.helpcodeEnabled && prefs.directHelpcode) " · 开" else " · 关"
             ToolbarTool.COMMA_NARROW -> if (prefs.helpcodeEnabled && prefs.directHelpcode && prefs.commaNarrowing) " · 开" else " · 关"
@@ -300,18 +414,12 @@ class QuickMenuPanelView(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(12), 0)
-            background = GradientDrawable().apply {
-                cornerRadius = 24f * density
-                setColor(palette.keyNormalBg)
-            }
-            alpha = if (tool == draggingTool) 0.35f else 1f
             isClickable = true
             isFocusable = true
         }
 
         val icon = ImageView(context).apply {
             setImageResource(tool.iconRes)
-            setColorFilter(palette.keyText)
         }
         pill.addView(icon, LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(9) })
 
@@ -319,20 +427,25 @@ class QuickMenuPanelView(
             text = tool.label + statusSuffix
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.keyText)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
         }
         pill.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-        if (tool.hasChevron) {
-            val chevron = ImageView(context).apply {
+        val chevron = if (tool.hasChevron) {
+            ImageView(context).apply {
                 setImageResource(R.drawable.ic_toolbar_chevron_right)
-                setColorFilter(palette.toolbarIcon)
+            }.also {
+                pill.addView(it, LayoutParams(dp(16), dp(16)))
             }
-            pill.addView(chevron, LayoutParams(dp(16), dp(16)))
+        } else {
+            null
         }
+
+        val refs = PillRefs(pageIdx, pill, icon, title, chevron)
+        pillViewsByTool[tool] = refs
+        stylePill(tool, refs)
 
         if (editMode) {
             val slopPx = 8f * density
@@ -351,7 +464,7 @@ class QuickMenuPanelView(
                         yieldedToPager = false
                         longPressRunnable?.let { v.removeCallbacks(it) }
                         val r = Runnable {
-                            if (!dragging && !yieldedToPager) {
+                            if (!dragging && !yieldedToPager && v.isAttachedToWindow) {
                                 dragging = true
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
                                 listener?.onStartDragFromDrawer(tool, downRawX, downRawY)
@@ -368,7 +481,7 @@ class QuickMenuPanelView(
                         val dy = event.rawY - downRawY
                         if (!dragging && hypot(dx, dy) > slopPx) {
                             longPressRunnable?.let { v.removeCallbacks(it) }
-                            // 编辑模式下横向滑动优先翻页，纵向/斜向上拖动或长按则拖起胶囊自定义工具栏
+                            // 编辑模式下横向轻扫优先翻页；长按或纵向拖动则抓起胶囊排序/拖到工具栏
                             if (pageCount > 1 && abs(dx) > abs(dy) * 1.15f) {
                                 yieldedToPager = true
                                 v.parent?.requestDisallowInterceptTouchEvent(false)
