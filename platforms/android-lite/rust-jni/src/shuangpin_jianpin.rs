@@ -200,38 +200,36 @@ impl ShuangpinJianpinStore {
         let mut results: Vec<String> = Vec::with_capacity(MAX_JIANPIN_ROWS);
         let mut seen: HashSet<String> = HashSet::new();
 
-        // 1) 双拼声母精确匹配：小鹤与自然码均为 u->sh、i->ch、v->zh
-        let sp_initials_owned: Vec<String> = code
-            .bytes()
-            .map(|b| match b {
-                b'u' => "sh".to_owned(),
-                b'i' => "ch".to_owned(),
-                b'v' => "zh".to_owned(),
-                other => (other as char).to_string(),
-            })
-            .collect();
-        let sp_jp: String = sp_initials_owned
-            .iter()
-            .filter_map(|s| s.bytes().next().map(|b| b as char))
-            .collect();
-
-        if let Some(first_ch) = sp_jp.bytes().next() {
-            let table = format!("tbl_{len}_{}", first_ch as char);
-            Self::query_table(
-                conn,
-                &table,
-                &sp_jp,
-                Some(&sp_initials_owned),
-                MAX_JIANPIN_ROWS,
-                &mut seen,
-                &mut results,
-            );
-        }
-
-        // 2) 若输入不含 u/i/v（纯全拼首字母习惯，如 `zmhs`、`wsm`、`bhys`），
-        //    再放宽声母过滤（s 同时匹配 s/sh，c 匹配 c/ch，z 匹配 z/zh），让两种习惯都能出词
+        // 若包含双拼翘舌声母键（u->sh / i->ch / v->zh，如 zmhu），按双拼声母精确匹配；
+        // 否则（纯全拼首字母习惯，如 zmhs / zmy / wsm）直接按词频查 `jp` 索引（z/c/s 同时覆盖平翘舌），确保高频成语排首位。
         let has_sp_retroflex_key = code.bytes().any(|b| matches!(b, b'u' | b'i' | b'v'));
-        if !has_sp_retroflex_key && results.len() < MAX_JIANPIN_ROWS {
+        if has_sp_retroflex_key {
+            let sp_initials_owned: Vec<String> = code
+                .bytes()
+                .map(|b| match b {
+                    b'u' => "sh".to_owned(),
+                    b'i' => "ch".to_owned(),
+                    b'v' => "zh".to_owned(),
+                    other => (other as char).to_string(),
+                })
+                .collect();
+            let sp_jp: String = sp_initials_owned
+                .iter()
+                .filter_map(|s| s.bytes().next().map(|b| b as char))
+                .collect();
+            if let Some(first_ch) = sp_jp.bytes().next() {
+                let table = format!("tbl_{len}_{}", first_ch as char);
+                Self::query_table(
+                    conn,
+                    &table,
+                    &sp_jp,
+                    Some(&sp_initials_owned),
+                    MAX_JIANPIN_ROWS,
+                    &mut seen,
+                    &mut results,
+                );
+            }
+        } else {
             let table = format!("tbl_{len}_{}", code.as_bytes()[0] as char);
             Self::query_table(
                 conn,

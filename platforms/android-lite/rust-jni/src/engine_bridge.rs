@@ -630,7 +630,49 @@ impl EngineManager {
             }
         }
 
-        // Rule 3: 注入高频中英混合词（C盘 / UP主 / B站 / T恤 等）。
+        // Rule 3: 双拼三/四字词语与成语常态简拼（同时兼容双拼声母 zmhu 与全拼首字母 zmhs）。
+        // 放在中英混合词之前执行：若输入拼不出合法双拼整词（如 zmhs/zmhu/zmy），高频成语置顶；
+        // 若已是合法双拼词，严守双拼首位；同时不会把随后的 C盘/UP主 等混合词挤出第 2 位。
+        if !dedicated_en
+            && cfg.shuangpin_jianpin
+            && cfg.scheme == "shuangpin"
+            && (raw_letters.len() == 3 || raw_letters.len() == 4)
+            && snap.editing_text.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            let jp_hits = shuangpin_jianpin.lookup(&raw_letters);
+            if !jp_hits.is_empty() {
+                let valid_sp_base = shuangpin_jianpin.is_valid_shuangpin_base(&raw_letters);
+                let mut cursor = if !valid_sp_base || rows.is_empty() {
+                    0usize
+                } else {
+                    rows.len().min(2)
+                };
+                for m in jp_hits {
+                    if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
+                        if dup_pos <= cursor {
+                            continue;
+                        }
+                        rows.remove(dup_pos);
+                    }
+                    let pos = cursor.min(rows.len());
+                    rows.insert(
+                        pos,
+                        Row {
+                            dto: CandidateDto {
+                                index: m.virtual_index,
+                                word: m.word,
+                                annotation: String::new(),
+                            },
+                            source: CandidateSource::Database,
+                            skip_s2t: false,
+                        },
+                    );
+                    cursor += 1;
+                }
+            }
+        }
+
+        // Rule 4: 注入高频中英混合词（C盘 / UP主 / B站 / T恤 等）。
         // 默认不抢第 1 位（放在第 2 位）；只有用户手动点选达到词频触发次数或置顶后才前移到第 1 位。
         if !dedicated_en && cfg.mixed_cjk_english && !raw_letters.is_empty() {
             let lexicon_matches = mixed_lexicon.lookup(
@@ -670,47 +712,6 @@ impl EngineManager {
                     let pos = normal_cursor.min(rows.len());
                     rows.insert(pos, row);
                     normal_cursor += 1;
-                }
-            }
-        }
-
-        // Rule 4: 双拼三/四字词语与成语常态简拼（同时兼容双拼声母 zmhu 与全拼首字母 zmhs）。
-        // 若输入拼不出合法双拼整词（如 zmhs/zmhu/zmy），高频成语直接置顶；若已是合法双拼词，严守双拼首位。
-        if !dedicated_en
-            && cfg.shuangpin_jianpin
-            && cfg.scheme == "shuangpin"
-            && (raw_letters.len() == 3 || raw_letters.len() == 4)
-            && snap.editing_text.bytes().all(|b| b.is_ascii_lowercase())
-        {
-            let jp_hits = shuangpin_jianpin.lookup(&raw_letters);
-            if !jp_hits.is_empty() {
-                let valid_sp_base = shuangpin_jianpin.is_valid_shuangpin_base(&raw_letters);
-                let mut cursor = if !valid_sp_base || rows.is_empty() {
-                    0usize
-                } else {
-                    rows.len().min(2)
-                };
-                for m in jp_hits {
-                    if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
-                        if dup_pos <= cursor {
-                            continue;
-                        }
-                        rows.remove(dup_pos);
-                    }
-                    let pos = cursor.min(rows.len());
-                    rows.insert(
-                        pos,
-                        Row {
-                            dto: CandidateDto {
-                                index: m.virtual_index,
-                                word: m.word,
-                                annotation: String::new(),
-                            },
-                            source: CandidateSource::Database,
-                            skip_s2t: false,
-                        },
-                    );
-                    cursor += 1;
                 }
             }
         }
