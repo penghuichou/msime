@@ -37,6 +37,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import io.github.penghuichou.msime.lite.R
+import io.github.penghuichou.msime.lite.contacts.ContactsNameReader
 import io.github.penghuichou.msime.lite.engine.AssetExtractor
 import io.github.penghuichou.msime.lite.engine.CandidateItem
 import io.github.penghuichou.msime.lite.engine.EngineCommands
@@ -176,6 +177,7 @@ class MsimeLiteService : InputMethodService() {
     private var lastComposingTextInEditor = ""
     private var tempEnglishActive = false
     private var enteredNumpadForVMode = false
+    private var pendingEnAutoSpace = false
     private var currentEditorPackage = ""
     private var currentEditorFieldId = 0
     private var currentEditorInputType = 0
@@ -1211,6 +1213,12 @@ class MsimeLiteService : InputMethodService() {
     private fun isAsciiAlnum(c: Char): Boolean =
         (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9')
 
+    private fun isAsciiLetter(c: Char): Boolean =
+        (c in 'a'..'z') || (c in 'A'..'Z')
+
+    private fun isAutoSpaceTrimPunct(c: Char): Boolean =
+        c in ",.!?;:)]}，。！？；：、）》】"
+
     private fun needsCjkAsciiSpace(prev: Char, next: Char): Boolean {
         return (isHanChar(prev) && isAsciiAlnum(next)) || (isAsciiAlnum(prev) && isHanChar(next))
     }
@@ -1254,9 +1262,19 @@ class MsimeLiteService : InputMethodService() {
         allowAutoSpace: Boolean = true,
         allowPairedAutoClose: Boolean = false,
         allowEnPunctSpace: Boolean = false,
+        appendEnTrailingSpace: Boolean = false,
     ) {
         val ic = currentInputConnection ?: return
         if (rawText.isEmpty()) return
+
+        // 英文词尾自动补空格后紧跟标点时，先回删多余尾随空格，避免出现 "hello ,"
+        if (pendingEnAutoSpace && isAutoSpaceTrimPunct(rawText.first()) && !hadComposingInEditor) {
+            val prev1 = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+            if (prev1 == " ") {
+                runCatching { ic.deleteSurroundingText(1, 0) }
+            }
+        }
+        pendingEnAutoSpace = false
 
         // 在批量编辑外部读取光标前文字，避免 Compose/Gemini 在 batchEdit 内读到过期快照或中断事务
         val prevChar = readPrevCharBeforeComposing(ic)
@@ -1295,10 +1313,20 @@ class MsimeLiteService : InputMethodService() {
                 out = "$out "
             }
         }
+        val didAppendEnSpace = appendEnTrailingSpace &&
+            prefs.enAutoSpaceAfterWord &&
+            !passwordField &&
+            !asciiPreferred &&
+            out.isNotEmpty() &&
+            isAsciiLetter(out.last())
+        if (didAppendEnSpace) {
+            out = "$out "
+        }
         // 单次 commitText 直接替换已有组字区并提交，不先清 composing，完全兼容 Jetpack Compose 与 Gemini 输入框
         runCatching { ic.commitText(out, 1) }
         hadComposingInEditor = false
         lastComposingTextInEditor = ""
+        pendingEnAutoSpace = didAppendEnSpace
     }
 
     private fun maybeAutoCapitalizeEnglish() {
@@ -1620,6 +1648,7 @@ class MsimeLiteService : InputMethodService() {
             shiftState = ShiftState.OFF
             tempEnglishActive = false
             enteredNumpadForVMode = false
+            pendingEnAutoSpace = false
             lastIdleSpaceTimeMs = 0L
             hadComposingInEditor = false
             lastComposingTextInEditor = ""
@@ -1669,6 +1698,7 @@ class MsimeLiteService : InputMethodService() {
         lastComposingTextInEditor = ""
         tempEnglishActive = false
         enteredNumpadForVMode = false
+        pendingEnAutoSpace = false
         shiftState = ShiftState.OFF
         lastIdleSpaceTimeMs = 0L
         candidateBar?.updateCandidates("", emptyList())
@@ -1711,6 +1741,17 @@ class MsimeLiteService : InputMethodService() {
                     configJson = prefs.toEngineConfigJson(),
                 )
                 latestGeometryJson?.let { runCatching { NativeEngine.setKeyGeometry(it) } }
+                if (prefs.contactsNameEnabled) {
+                    if (ContactsNameReader.hasPermission(this)) {
+                        val (count, namesJson) = ContactsNameReader.readChineseNamesJson(this)
+                        runCatching { NativeEngine.syncContacts(namesJson) }
+                        prefs.contactsSyncedCount = count
+                    } else {
+                        runCatching { NativeEngine.clearContacts() }
+                        prefs.contactsNameEnabled = false
+                        prefs.contactsSyncedCount = 0
+                    }
+                }
                 cfgVer to resp
             }
             mainHandler.post {
@@ -1760,7 +1801,13 @@ class MsimeLiteService : InputMethodService() {
 
         if (ic != null) {
             val hasCommit = !resp.commit.isNullOrEmpty()
+            val committedEnglishWord = hasCommit &&
+                !currentState.composing &&
+                currentState.localMode == EngineState.LOCAL_MODE_NONE &&
+                resp.commit!!.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '-' } &&
+                isAsciiLetter(resp.commit!!.last())
             if (hasCommit && nextComposingText.isNotEmpty()) {
+                pendingEnAutoSpace = false
                 // 部分上屏并继续组字：合并为单次批量编辑，先 commitText 替换旧组字，再设置新组字
                 val prevChar = readPrevCharBeforeComposing(ic)
                 var out = resp.commit!!
@@ -1784,8 +1831,10 @@ class MsimeLiteService : InputMethodService() {
                     allowAutoSpace = true,
                     allowPairedAutoClose = false,
                     allowEnPunctSpace = false,
+                    appendEnTrailingSpace = committedEnglishWord,
                 )
             } else if (nextComposingText.isNotEmpty()) {
+                pendingEnAutoSpace = false
                 runCatching { ic.setComposingText(nextComposingText, 1) }
                 hadComposingInEditor = true
                 lastComposingTextInEditor = nextComposingText
@@ -1851,6 +1900,7 @@ class MsimeLiteService : InputMethodService() {
 
     private fun handleBackspaceAction() {
         lastIdleSpaceTimeMs = 0L
+        pendingEnAutoSpace = false
         if (engineReady && currentState.composing) {
             val exitTemp = tempEnglishActive && currentState.editingText.length <= 1
             if (exitTemp) tempEnglishActive = false
@@ -1886,6 +1936,7 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun handleCharKeyTap(ch: Char, touchX: Float, touchY: Float) {
+        pendingEnAutoSpace = false
         if (passwordField || !engineReady) {
             val out = if (shiftState != ShiftState.OFF) ch.uppercaseChar() else ch.lowercaseChar()
             if (shiftState == ShiftState.SHIFT_ONCE) {
@@ -2101,6 +2152,7 @@ class MsimeLiteService : InputMethodService() {
     }
 
     private fun handleSpaceTap() {
+        pendingEnAutoSpace = false
         if (engineReady && currentState.composing) {
             lastIdleSpaceTimeMs = 0L
             val exitTemp = tempEnglishActive
@@ -2210,6 +2262,7 @@ class MsimeLiteService : InputMethodService() {
 
     private fun handleSpaceCursorMove(deltaSteps: Int) {
         lastIdleSpaceTimeMs = 0L
+        pendingEnAutoSpace = false
         if (currentState.composing) {
             val cmd = if (deltaSteps < 0) EngineCommands.MOVE_LEFT else EngineCommands.MOVE_RIGHT
             repeat(kotlin.math.abs(deltaSteps)) {

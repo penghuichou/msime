@@ -16,8 +16,10 @@ use msime_engine::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::contacts_lexicon::{ContactsLexiconStore, CONTACTS_INDEX_BASE};
 use crate::mixed_lexicon::{MixedLexiconStore, MIXED_LEXICON_INDEX_BASE};
 use crate::s2t::S2tConverter;
+use crate::shuangpin_jianpin::{ShuangpinJianpinStore, JIANPIN_INDEX_BASE};
 
 const MAX_CANDIDATES: usize = 120;
 const RAW_CANDIDATE_INDEX: usize = 999_999;
@@ -121,6 +123,12 @@ pub struct LiteConfig {
     /// 输出繁体中文（默认关闭，输出简体）
     #[serde(default)]
     pub traditional_chinese: bool,
+    /// 双拼三/四字词语与成语常态简拼（同时兼容双拼声母 zmhu 与全拼首字母 zmhs，默认开）
+    #[serde(default = "default_true")]
+    pub shuangpin_jianpin: bool,
+    /// 本地通讯录姓名词库开关（默认关闭，仅读取姓名，不读联系方式）
+    #[serde(default)]
+    pub contacts_enabled: bool,
 }
 
 fn default_scheme() -> String {
@@ -176,6 +184,8 @@ impl Default for LiteConfig {
             autocorrect_neighbor: true,
             autocorrect_missing_extra: true,
             traditional_chinese: false,
+            shuangpin_jianpin: true,
+            contacts_enabled: false,
         }
     }
 }
@@ -247,6 +257,8 @@ struct ActiveEngine {
     geometry: Option<Arc<KeyGeometry>>,
     mixed_lexicon: MixedLexiconStore,
     s2t: Arc<S2tConverter>,
+    shuangpin_jianpin: ShuangpinJianpinStore,
+    contacts: ContactsLexiconStore,
 }
 
 pub struct EngineManager {
@@ -422,6 +434,8 @@ impl EngineManager {
         cfg: &LiteConfig,
         mixed_lexicon: &MixedLexiconStore,
         s2t: &S2tConverter,
+        shuangpin_jianpin: &mut ShuangpinJianpinStore,
+        contacts: &ContactsLexiconStore,
     ) -> Vec<CandidateDto> {
         let dedicated_en = snap.dedicated_english;
         let in_local_mode = snap.local_mode != LocalInputMode::None;
@@ -476,6 +490,7 @@ impl EngineManager {
         struct Row {
             dto: CandidateDto,
             source: CandidateSource,
+            skip_s2t: bool,
         }
 
         let mut rows: Vec<Row> = snap
@@ -525,6 +540,7 @@ impl EngineManager {
                         annotation: ann,
                     },
                     source,
+                    skip_s2t: false,
                 })
             })
             .collect();
@@ -550,6 +566,7 @@ impl EngineManager {
                                 annotation: String::new(),
                             },
                             source: CandidateSource::Generated,
+                            skip_s2t: true,
                         },
                     );
                 }
@@ -565,6 +582,7 @@ impl EngineManager {
                             annotation: String::new(),
                         },
                         source: CandidateSource::Generated,
+                        skip_s2t: true,
                     },
                 );
             }
@@ -641,6 +659,7 @@ impl EngineManager {
                         annotation: String::new(),
                     },
                     source: CandidateSource::Multilingual,
+                    skip_s2t: false,
                 };
                 if m.promoted_to_first || rows.is_empty() {
                     let pos = promoted_cursor.min(rows.len());
@@ -655,13 +674,105 @@ impl EngineManager {
             }
         }
 
+        // Rule 4: 双拼三/四字词语与成语常态简拼（同时兼容双拼声母 zmhu 与全拼首字母 zmhs）。
+        // 若输入拼不出合法双拼整词（如 zmhs/zmhu/zmy），高频成语直接置顶；若已是合法双拼词，严守双拼首位。
+        if !dedicated_en
+            && cfg.shuangpin_jianpin
+            && cfg.scheme == "shuangpin"
+            && (raw_letters.len() == 3 || raw_letters.len() == 4)
+            && snap.editing_text.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            let jp_hits = shuangpin_jianpin.lookup(&raw_letters);
+            if !jp_hits.is_empty() {
+                let valid_sp_base = shuangpin_jianpin.is_valid_shuangpin_base(&raw_letters);
+                let mut cursor = if !valid_sp_base || rows.is_empty() {
+                    0usize
+                } else {
+                    rows.len().min(2)
+                };
+                for m in jp_hits {
+                    if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
+                        if dup_pos <= cursor {
+                            continue;
+                        }
+                        rows.remove(dup_pos);
+                    }
+                    let pos = cursor.min(rows.len());
+                    rows.insert(
+                        pos,
+                        Row {
+                            dto: CandidateDto {
+                                index: m.virtual_index,
+                                word: m.word,
+                                annotation: String::new(),
+                            },
+                            source: CandidateSource::Database,
+                            skip_s2t: false,
+                        },
+                    );
+                    cursor += 1;
+                }
+            }
+        }
+
+        // Rule 5: 本地通讯录姓名词库（仅姓名，默认不抢高频词首位，选满词频或置顶后自然前移）。
+        if !dedicated_en && cfg.contacts_enabled && !raw_letters.is_empty() {
+            let contact_hits = contacts.lookup(
+                &raw_letters,
+                cfg.learning,
+                &cfg.frequency_mode,
+                cfg.frequency_trigger_count,
+            );
+            let mut promoted_cursor = 0usize;
+            let mut exact_cursor = if rows.is_empty() { 0 } else { 1 };
+            let mut init_cursor = rows.len().min(2);
+            for m in contact_hits {
+                if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.name) {
+                    rows.remove(dup_pos);
+                    if dup_pos < exact_cursor {
+                        exact_cursor = exact_cursor.saturating_sub(1);
+                    }
+                    if dup_pos < init_cursor {
+                        init_cursor = init_cursor.saturating_sub(1);
+                    }
+                }
+                let row = Row {
+                    dto: CandidateDto {
+                        index: m.virtual_index,
+                        word: m.name,
+                        annotation: "联系人".to_owned(),
+                    },
+                    source: CandidateSource::Generated,
+                    skip_s2t: true,
+                };
+                if m.promoted_to_first || rows.is_empty() {
+                    let pos = promoted_cursor.min(rows.len());
+                    rows.insert(pos, row);
+                    promoted_cursor += 1;
+                    exact_cursor = exact_cursor.max(promoted_cursor);
+                    init_cursor = init_cursor.max(exact_cursor);
+                } else if m.exact_full_spelling {
+                    let pos = exact_cursor.min(rows.len());
+                    rows.insert(pos, row);
+                    exact_cursor += 1;
+                    init_cursor = init_cursor.max(exact_cursor);
+                } else {
+                    let pos = init_cursor.min(rows.len());
+                    rows.insert(pos, row);
+                    init_cursor += 1;
+                }
+            }
+        }
+
         if cfg.traditional_chinese && !dedicated_en {
             let mut deduped: Vec<CandidateDto> = Vec::with_capacity(rows.len().min(MAX_CANDIDATES));
             for mut r in rows {
-                if !matches!(
-                    r.source,
-                    CandidateSource::EnglishDictionary | CandidateSource::Emoji
-                ) {
+                if !r.skip_s2t
+                    && !matches!(
+                        r.source,
+                        CandidateSource::EnglishDictionary | CandidateSource::Emoji
+                    )
+                {
                     r.dto.word = s2t.convert(&r.dto.word);
                 }
                 if deduped.iter().any(|existing| existing.word == r.dto.word) {
@@ -681,15 +792,17 @@ impl EngineManager {
             .collect()
     }
 
-    fn snapshot_dto(
-        session: &Session,
-        cfg: &LiteConfig,
-        mixed_lexicon: &MixedLexiconStore,
-        s2t: &S2tConverter,
-    ) -> EngineStateDto {
-        let snap = session.display_snapshot();
+    fn snapshot_dto(active: &mut ActiveEngine) -> EngineStateDto {
+        let snap = active.session.display_snapshot();
         let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
-        let candidates = Self::display_candidates(&snap, cfg, mixed_lexicon, s2t);
+        let candidates = Self::display_candidates(
+            &snap,
+            &active.config,
+            &active.mixed_lexicon,
+            &active.s2t,
+            &mut active.shuangpin_jianpin,
+            &active.contacts,
+        );
 
         EngineStateDto {
             composing,
@@ -704,29 +817,30 @@ impl EngineManager {
     }
 
     fn from_key_result(
-        session: &Session,
+        active: &mut ActiveEngine,
         result: KeyResult,
-        cfg: &LiteConfig,
-        mixed_lexicon: &MixedLexiconStore,
-        s2t: &S2tConverter,
         apply_s2t_to_commit: bool,
     ) -> EngineResponse {
         let commit = result.commit.map(|text| {
-            if apply_s2t_to_commit && cfg.traditional_chinese {
-                s2t.convert(&text)
+            if apply_s2t_to_commit && active.config.traditional_chinese {
+                active.s2t.convert(&text)
             } else {
                 text
             }
         });
-        EngineResponse::ok(
-            result.handled,
-            commit,
-            Self::snapshot_dto(session, cfg, mixed_lexicon, s2t),
-        )
+        EngineResponse::ok(result.handled, commit, Self::snapshot_dto(active))
     }
 
     fn is_mixed_lexicon_index(index: usize) -> bool {
-        index >= MIXED_LEXICON_INDEX_BASE && index < RAW_CANDIDATE_INDEX
+        (MIXED_LEXICON_INDEX_BASE..JIANPIN_INDEX_BASE).contains(&index)
+    }
+
+    fn is_jianpin_index(index: usize) -> bool {
+        (JIANPIN_INDEX_BASE..CONTACTS_INDEX_BASE).contains(&index)
+    }
+
+    fn is_contacts_index(index: usize) -> bool {
+        (CONTACTS_INDEX_BASE..RAW_CANDIDATE_INDEX).contains(&index)
     }
 
     pub fn init(
@@ -784,10 +898,18 @@ impl EngineManager {
             session.set_key_geometry(prev_geom.clone());
         }
 
+        let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
         let s2t = Arc::new(S2tConverter::load_from_dir(&res_path));
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &s2t);
-        *guard = Some(ActiveEngine {
+        let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
+        let contacts = ContactsLexiconStore::load(
+            &user_path,
+            &main_db,
+            &cfg.scheme,
+            &cfg.shuangpin_profile,
+            cfg.contacts_enabled,
+        );
+        let mut active = ActiveEngine {
             session,
             _access: access,
             paths,
@@ -799,7 +921,11 @@ impl EngineManager {
             geometry: prev_geom,
             mixed_lexicon,
             s2t,
-        });
+            shuangpin_jianpin,
+            contacts,
+        };
+        let state = Self::snapshot_dto(&mut active);
+        *guard = Some(active);
 
         EngineResponse::ok(true, None, state)
     }
@@ -864,9 +990,17 @@ impl EngineManager {
             session.set_key_geometry(None);
         }
 
+        let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &prev_s2t);
-        *guard = Some(ActiveEngine {
+        let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
+        let contacts = ContactsLexiconStore::load(
+            &user_path,
+            &main_db,
+            &cfg.scheme,
+            &cfg.shuangpin_profile,
+            cfg.contacts_enabled,
+        );
+        let mut active = ActiveEngine {
             session,
             _access: access,
             paths,
@@ -878,7 +1012,11 @@ impl EngineManager {
             geometry: prev_geom,
             mixed_lexicon,
             s2t: prev_s2t,
-        });
+            shuangpin_jianpin,
+            contacts,
+        };
+        let state = Self::snapshot_dto(&mut active);
+        *guard = Some(active);
 
         EngineResponse::ok(true, None, state)
     }
@@ -901,16 +1039,7 @@ impl EngineManager {
             let reject_arithmetic = matches!(ch, b'+' | b'*' | b'/' | b'%' | b'^' | b'(' | b')')
                 || (ch == b'-' && snap_before.editing_text != "V");
             if reject_arithmetic {
-                return EngineResponse::ok(
-                    false,
-                    None,
-                    Self::snapshot_dto(
-                        &active.session,
-                        &active.config,
-                        &active.mixed_lexicon,
-                        &active.s2t,
-                    ),
-                );
+                return EngineResponse::ok(false, None, Self::snapshot_dto(active));
             }
         }
         if snap_before.local_mode == LocalInputMode::None
@@ -929,14 +1058,7 @@ impl EngineManager {
             active.session.set_key_touch(None);
         }
         let res = active.session.character(ch, shift_only);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            !snap_before.dedicated_english,
-        )
+        Self::from_key_result(active, res, !snap_before.dedicated_english)
     }
 
     pub fn set_key_geometry(&self, geometry_json: &str) -> EngineResponse {
@@ -957,16 +1079,7 @@ impl EngineManager {
         } else {
             active.session.set_key_geometry(None);
         }
-        EngineResponse::ok(
-            true,
-            None,
-            Self::snapshot_dto(
-                &active.session,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            ),
-        )
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     pub fn balance_paired_punctuation(&self, opening: u8) {
@@ -989,26 +1102,17 @@ impl EngineManager {
         };
         if Self::is_mixed_lexicon_index(index) {
             let ok = active.mixed_lexicon.pin(index);
-            return EngineResponse::ok(
-                ok,
-                None,
-                Self::snapshot_dto(
-                    &active.session,
-                    &active.config,
-                    &active.mixed_lexicon,
-                    &active.s2t,
-                ),
-            );
+            return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
+        }
+        if Self::is_contacts_index(index) {
+            let ok = active.contacts.pin(index);
+            return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
+        }
+        if Self::is_jianpin_index(index) {
+            return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.pin(index);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            false,
-        )
+        Self::from_key_result(active, res, false)
     }
 
     pub fn remove_candidate(&self, index: usize) -> EngineResponse {
@@ -1021,26 +1125,17 @@ impl EngineManager {
         };
         if Self::is_mixed_lexicon_index(index) {
             let ok = active.mixed_lexicon.remove(index);
-            return EngineResponse::ok(
-                ok,
-                None,
-                Self::snapshot_dto(
-                    &active.session,
-                    &active.config,
-                    &active.mixed_lexicon,
-                    &active.s2t,
-                ),
-            );
+            return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
+        }
+        if Self::is_contacts_index(index) {
+            let ok = active.contacts.remove(index);
+            return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
+        }
+        if Self::is_jianpin_index(index) {
+            return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.remove(index);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            false,
-        )
+        Self::from_key_result(active, res, false)
     }
 
     pub fn input_punctuation(&self, ch: u8) -> EngineResponse {
@@ -1053,14 +1148,52 @@ impl EngineManager {
         };
         let was_dedicated_en = active.session.display_snapshot().dedicated_english;
         let res = active.session.punctuation(ch);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            !was_dedicated_en,
-        )
+        Self::from_key_result(active, res, !was_dedicated_en)
+    }
+
+    fn try_commit_virtual_candidate(active: &mut ActiveEngine, index: usize) -> Option<EngineResponse> {
+        if Self::is_mixed_lexicon_index(index) {
+            let word = active
+                .mixed_lexicon
+                .record_selection(index, active.config.learning)?;
+            let out_word = if active.config.traditional_chinese {
+                active.s2t.convert(word)
+            } else {
+                word.to_owned()
+            };
+            active.session.command(Command::Cancel);
+            return Some(EngineResponse::ok(
+                true,
+                Some(out_word),
+                Self::snapshot_dto(active),
+            ));
+        }
+        if Self::is_jianpin_index(index) {
+            let word = active.shuangpin_jianpin.word_for_index(index)?.to_owned();
+            let out_word = if active.config.traditional_chinese {
+                active.s2t.convert(&word)
+            } else {
+                word
+            };
+            active.session.command(Command::Cancel);
+            return Some(EngineResponse::ok(
+                true,
+                Some(out_word),
+                Self::snapshot_dto(active),
+            ));
+        }
+        if Self::is_contacts_index(index) {
+            let name = active
+                .contacts
+                .record_selection(index, active.config.learning)?;
+            active.session.command(Command::Cancel);
+            return Some(EngineResponse::ok(
+                true,
+                Some(name),
+                Self::snapshot_dto(active),
+            ));
+        }
+        None
     }
 
     pub fn command(&self, cmd_id: i32) -> EngineResponse {
@@ -1088,53 +1221,31 @@ impl EngineManager {
             let snap = active.session.display_snapshot();
             (snap.dedicated_english, snap.editing_text)
         };
-        if cmd == Command::CommitCandidate {
+        let first_idx = if cmd == Command::CommitCandidate {
             let snap = active.session.display_snapshot();
             let displayed = Self::display_candidates(
                 &snap,
                 &active.config,
                 &active.mixed_lexicon,
                 &active.s2t,
+                &mut active.shuangpin_jianpin,
+                &active.contacts,
             );
-            if let Some(first) = displayed.first() {
-                if Self::is_mixed_lexicon_index(first.index) {
-                    if let Some(word) = active
-                        .mixed_lexicon
-                        .record_selection(first.index, active.config.learning)
-                    {
-                        let out_word = if active.config.traditional_chinese {
-                            active.s2t.convert(word)
-                        } else {
-                            word.to_owned()
-                        };
-                        active.session.command(Command::Cancel);
-                        return EngineResponse::ok(
-                            true,
-                            Some(out_word),
-                            Self::snapshot_dto(
-                                &active.session,
-                                &active.config,
-                                &active.mixed_lexicon,
-                                &active.s2t,
-                            ),
-                        );
-                    }
-                }
+            displayed.first().map(|c| c.index)
+        } else {
+            None
+        };
+        if let Some(idx) = first_idx {
+            if let Some(virtual_resp) = Self::try_commit_virtual_candidate(active, idx) {
+                return virtual_resp;
             }
         }
         let mut res = if cmd == Command::CommitCandidate {
-            let snap = active.session.display_snapshot();
-            let displayed = Self::display_candidates(
-                &snap,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            );
-            if let Some(first) = displayed.first() {
-                if first.index == RAW_CANDIDATE_INDEX {
+            if let Some(idx) = first_idx {
+                if idx == RAW_CANDIDATE_INDEX {
                     active.session.command(Command::CommitRaw)
                 } else {
-                    active.session.select(first.index)
+                    active.session.select(idx)
                 }
             } else {
                 active.session.command(cmd)
@@ -1149,14 +1260,7 @@ impl EngineManager {
         }
         let apply_s2t = !was_dedicated_en
             && !matches!(cmd, Command::CommitRaw | Command::CommitRawWithoutLearning);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            apply_s2t,
-        )
+        Self::from_key_result(active, res, apply_s2t)
     }
 
     pub fn select_candidate(&self, index: usize) -> EngineResponse {
@@ -1167,28 +1271,8 @@ impl EngineManager {
         let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        if Self::is_mixed_lexicon_index(index) {
-            if let Some(word) = active
-                .mixed_lexicon
-                .record_selection(index, active.config.learning)
-            {
-                let out_word = if active.config.traditional_chinese {
-                    active.s2t.convert(word)
-                } else {
-                    word.to_owned()
-                };
-                active.session.command(Command::Cancel);
-                return EngineResponse::ok(
-                    true,
-                    Some(out_word),
-                    Self::snapshot_dto(
-                        &active.session,
-                        &active.config,
-                        &active.mixed_lexicon,
-                        &active.s2t,
-                    ),
-                );
-            }
+        if let Some(virtual_resp) = Self::try_commit_virtual_candidate(active, index) {
+            return virtual_resp;
         }
         let (was_dedicated_en, raw_typed) = {
             let snap = active.session.display_snapshot();
@@ -1205,14 +1289,7 @@ impl EngineManager {
             }
         }
         let apply_s2t = !was_dedicated_en && index != RAW_CANDIDATE_INDEX;
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            apply_s2t,
-        )
+        Self::from_key_result(active, res, apply_s2t)
     }
 
     pub fn select_edge(&self, index: usize, first_char: bool) -> EngineResponse {
@@ -1230,14 +1307,7 @@ impl EngineManager {
             CandidateEdge::LastHan
         };
         let res = active.session.select_edge(index, edge);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            !was_dedicated_en,
-        )
+        Self::from_key_result(active, res, !was_dedicated_en)
     }
 
     pub fn finish_composition(&self) -> EngineResponse {
@@ -1258,14 +1328,7 @@ impl EngineManager {
                 apply_dedicated_english_case(&raw_typed, commit);
             }
         }
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            !was_dedicated_en,
-        )
+        Self::from_key_result(active, res, !was_dedicated_en)
     }
 
     pub fn set_dedicated_english(&self, enabled: bool) -> EngineResponse {
@@ -1277,16 +1340,7 @@ impl EngineManager {
             return EngineResponse::err("engine not initialized");
         };
         active.session.set_dedicated_english(enabled);
-        EngineResponse::ok(
-            true,
-            None,
-            Self::snapshot_dto(
-                &active.session,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            ),
-        )
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     /// 显式进入本地轻量模式：`expression`/`v`（数字转换）或 `chaizi`/`c`（拆字反查）。
@@ -1307,14 +1361,37 @@ impl EngineManager {
         active.session.set_dedicated_english(false);
         active.session.set_key_touch(None);
         let res = active.session.character(entry_byte, true);
-        Self::from_key_result(
-            &active.session,
-            res,
-            &active.config,
-            &active.mixed_lexicon,
-            &active.s2t,
-            false,
-        )
+        Self::from_key_result(active, res, false)
+    }
+
+    /// 同步本地通讯录姓名列表（JSON 字符串数组，仅含姓名，不含任何联系方式）。
+    pub fn sync_contacts(&self, names_json: &str) -> EngineResponse {
+        let names: Vec<String> = match serde_json::from_str(names_json) {
+            Ok(list) => list,
+            Err(e) => return EngineResponse::err(format!("invalid contacts JSON: {e}")),
+        };
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        let count = active.contacts.sync_names(names);
+        EngineResponse::ok(true, Some(count.to_string()), Self::snapshot_dto(active))
+    }
+
+    /// 清空本地通讯录姓名缓存与词频记录。
+    pub fn clear_contacts(&self) -> EngineResponse {
+        let mut guard = match self.active.lock() {
+            Ok(g) => g,
+            Err(_) => return EngineResponse::err("engine mutex poisoned"),
+        };
+        let Some(active) = guard.as_mut() else {
+            return EngineResponse::err("engine not initialized");
+        };
+        active.contacts.clear();
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     pub fn reset_context(&self) -> EngineResponse {
@@ -1327,45 +1404,27 @@ impl EngineManager {
         };
         active.session.reset_context();
         msime_engine::flush_personal_learning();
-        EngineResponse::ok(
-            true,
-            None,
-            Self::snapshot_dto(
-                &active.session,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            ),
-        )
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     pub fn get_state(&self) -> EngineResponse {
-        let guard = match self.active.lock() {
+        let mut guard = match self.active.lock() {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
-        let Some(active) = guard.as_ref() else {
+        let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
-        EngineResponse::ok(
-            true,
-            None,
-            Self::snapshot_dto(
-                &active.session,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            ),
-        )
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     /// Flush SQLite journal and copy `msime_user.db` to `dest_path` for backup.
     pub fn export_user_dictionary(&self, dest_path: &str) -> EngineResponse {
-        let guard = match self.active.lock() {
+        let mut guard = match self.active.lock() {
             Ok(g) => g,
             Err(_) => return EngineResponse::err("engine mutex poisoned"),
         };
-        let Some(active) = guard.as_ref() else {
+        let Some(active) = guard.as_mut() else {
             return EngineResponse::err("engine not initialized");
         };
         msime_engine::flush_personal_learning();
@@ -1376,16 +1435,7 @@ impl EngineManager {
         if let Err(e) = fs::copy(&journal, dest_path) {
             return EngineResponse::err(format!("导出失败: {e}"));
         }
-        EngineResponse::ok(
-            true,
-            None,
-            Self::snapshot_dto(
-                &active.session,
-                &active.config,
-                &active.mixed_lexicon,
-                &active.s2t,
-            ),
-        )
+        EngineResponse::ok(true, None, Self::snapshot_dto(active))
     }
 
     /// Replace `msime_user.db` from `src_path` and replay learned words into the active generation.
@@ -1445,9 +1495,17 @@ impl EngineManager {
         if cfg.touch_correction {
             session.set_key_geometry(prev_geom.clone());
         }
+        let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
-        let state = Self::snapshot_dto(&session, &cfg, &mixed_lexicon, &prev_s2t);
-        *guard = Some(ActiveEngine {
+        let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
+        let contacts = ContactsLexiconStore::load(
+            &user_path,
+            &main_db,
+            &cfg.scheme,
+            &cfg.shuangpin_profile,
+            cfg.contacts_enabled,
+        );
+        let mut active = ActiveEngine {
             session,
             _access: access,
             paths,
@@ -1459,7 +1517,11 @@ impl EngineManager {
             geometry: prev_geom,
             mixed_lexicon,
             s2t: prev_s2t,
-        });
+            shuangpin_jianpin,
+            contacts,
+        };
+        let state = Self::snapshot_dto(&mut active);
+        *guard = Some(active);
         EngineResponse::ok(true, None, state)
     }
 
@@ -1818,6 +1880,62 @@ mod smoke_tests {
                 last.state.candidates
             );
         }
+
+        // 验证双拼三/四字词语简拼（同时支持 zmhu 与 zmhs，且不破坏合法双拼词 nihc）
+        let cfg_sp = serde_json::json!({
+            "scheme": "shuangpin",
+            "shuangpinProfile": "xiaohe",
+            "shuangpinJianpin": true,
+            "contactsEnabled": true
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg_sp).ok);
+        for code in ["zmhu", "zmhs"] {
+            mgr.command(3);
+            for ch in code.as_bytes() {
+                last = mgr.input_char(*ch, false);
+                assert!(last.ok);
+            }
+            assert!(
+                last.state.candidates.iter().take(4).any(|c| c.word == "怎么回事"),
+                "Expected '怎么回事' in top Shuangpin jianpin candidates for {code}, got: {:?}",
+                last.state.candidates
+            );
+        }
+        mgr.command(3);
+        for ch in b"nihc" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert_eq!(
+            last.state.candidates.first().map(|c| c.word.as_str()),
+            Some("你好"),
+            "Valid 2-char Shuangpin 'nihc' must keep '你好' at #1"
+        );
+
+        // 验证通讯录姓名词库（同步、命中与清空）
+        mgr.command(3);
+        let sync_resp = mgr.sync_contacts(r#"["张三","王小明"]"#);
+        assert!(sync_resp.ok && sync_resp.commit.as_deref() == Some("2"));
+        for ch in b"vhsj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().any(|c| c.word == "张三"),
+            "Expected synced contact '张三' for Xiaohe 'vhsj', got: {:?}",
+            last.state.candidates
+        );
+        mgr.command(3);
+        assert!(mgr.clear_contacts().ok);
+        for ch in b"vhsj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last.state.candidates.iter().any(|c| c.annotation == "联系人"),
+            "Expected no contact candidates after clear_contacts"
+        );
 
         mgr.shutdown();
         let _ = fs::remove_dir_all(&tmp_root);

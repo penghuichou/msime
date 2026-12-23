@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 仅在用户于设置页手动开启“通讯录姓名词库”并授权后读取联系人姓名，不读任何联系方式 -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- 允许在 Android 11+ 读取已启用的其他键盘输入法以便一键切换 -->
     <queries>

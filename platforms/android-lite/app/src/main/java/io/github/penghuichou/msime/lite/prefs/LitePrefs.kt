@@ -156,6 +156,27 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    /** 双拼三/四字词语与成语常态简拼开关（同时支持双拼声母 zmhu 与全拼首字母 zmhs，默认开） */
+    var shuangpinJianpin: Boolean
+        get() = prefs.getBoolean(KEY_SHUANGPIN_JIANPIN, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHUANGPIN_JIANPIN, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** 读取通讯录姓名词库开关（仅读取姓名，不读取联系方式，默认关闭） */
+    var contactsNameEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CONTACTS_NAME_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CONTACTS_NAME_ENABLED, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** 已同步到本地词库的通讯录姓名数量（仅用于设置页展示） */
+    var contactsSyncedCount: Int
+        get() = prefs.getInt(KEY_CONTACTS_SYNCED_COUNT, 0).coerceAtLeast(0)
+        set(value) = prefs.edit().putInt(KEY_CONTACTS_SYNCED_COUNT, value.coerceAtLeast(0)).apply()
+
     /** Minimum letters before mixed English candidates appear in Chinese mode (2..6, default 3) */
     var englishMinLen: Int
         get() = prefs.getInt(KEY_ENGLISH_MIN_LEN, 3).coerceIn(2, 6)
@@ -252,6 +273,11 @@ class LitePrefs(context: Context) {
     var enSpaceAfterPunct: Boolean
         get() = prefs.getBoolean(KEY_EN_SPACE_AFTER_PUNCT, true)
         set(value) = prefs.edit().putBoolean(KEY_EN_SPACE_AFTER_PUNCT, value).apply()
+
+    /** 英文单词上屏后自动插入空格（紧跟标点时自动回删多余空格，默认开） */
+    var enAutoSpaceAfterWord: Boolean
+        get() = prefs.getBoolean(KEY_EN_AUTO_SPACE_WORD, true)
+        set(value) = prefs.edit().putBoolean(KEY_EN_AUTO_SPACE_WORD, value).apply()
 
     var autoSwitchAfterApostrophe: Boolean
         get() = prefs.getBoolean(KEY_AUTO_SWITCH_AFTER_APOSTROPHE, true)
@@ -350,8 +376,31 @@ class LitePrefs(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_POPUP_ENABLED, value).apply()
 
     var swipeDownSymbolEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SWIPE_DOWN_SYMBOL, true)
-        set(value) = prefs.edit().putBoolean(KEY_SWIPE_DOWN_SYMBOL, value).apply()
+        get() = keySwipeSymbolMode != KEY_SWIPE_OFF
+        set(value) {
+            keySwipeSymbolMode = if (value) KEY_SWIPE_DOWN else KEY_SWIPE_OFF
+        }
+
+    /** 滑动按键输入角标数字与符号方向："off" | "down" | "up"（兼容旧布尔配置自动迁移） */
+    var keySwipeSymbolMode: String
+        get() {
+            val stored = prefs.getString(KEY_SWIPE_SYMBOL_MODE, null)
+            if (stored == KEY_SWIPE_OFF || stored == KEY_SWIPE_DOWN || stored == KEY_SWIPE_UP) {
+                return stored
+            }
+            return if (prefs.getBoolean(KEY_SWIPE_DOWN_SYMBOL, true)) KEY_SWIPE_DOWN else KEY_SWIPE_OFF
+        }
+        set(value) {
+            val normalized = when (value) {
+                KEY_SWIPE_UP -> KEY_SWIPE_UP
+                KEY_SWIPE_DOWN -> KEY_SWIPE_DOWN
+                else -> KEY_SWIPE_OFF
+            }
+            prefs.edit()
+                .putString(KEY_SWIPE_SYMBOL_MODE, normalized)
+                .putBoolean(KEY_SWIPE_DOWN_SYMBOL, normalized != KEY_SWIPE_OFF)
+                .apply()
+        }
 
     /** Percentage of default Gboard height (234dp): 80..130 */
     var keyboardHeightPercent: Int
@@ -635,6 +684,8 @@ class LitePrefs(context: Context) {
         put("autocorrectNeighbor", autocorrectNeighbor)
         put("autocorrectMissingExtra", autocorrectMissingExtra)
         put("traditionalChinese", traditionalChinese)
+        put("shuangpinJianpin", shuangpinJianpin)
+        put("contactsEnabled", contactsNameEnabled)
     }.toString()
 
     companion object {
@@ -655,6 +706,10 @@ class LitePrefs(context: Context) {
         const val ONE_HANDED_OFF = "off"
         const val ONE_HANDED_LEFT = "left"
         const val ONE_HANDED_RIGHT = "right"
+
+        const val KEY_SWIPE_OFF = "off"
+        const val KEY_SWIPE_DOWN = "down"
+        const val KEY_SWIPE_UP = "up"
 
         const val DARK_MODE_SYSTEM = "system"
         const val DARK_MODE_LIGHT = "light"
@@ -695,6 +750,9 @@ class LitePrefs(context: Context) {
         private const val KEY_MIXED_ENGLISH = "mixed_english"
         private const val KEY_MIXED_CJK_ENGLISH = "mixed_cjk_english"
         private const val KEY_TRADITIONAL_CHINESE = "traditional_chinese"
+        private const val KEY_SHUANGPIN_JIANPIN = "shuangpin_jianpin"
+        private const val KEY_CONTACTS_NAME_ENABLED = "contacts_name_enabled"
+        private const val KEY_CONTACTS_SYNCED_COUNT = "contacts_synced_count"
         private const val KEY_ENGLISH_MIN_LEN = "english_min_len"
         private const val KEY_FREQUENCY_MODE = "frequency_mode"
         private const val KEY_FREQUENCY_TRIGGER_COUNT = "frequency_trigger_count"
@@ -711,6 +769,7 @@ class LitePrefs(context: Context) {
         private const val KEY_AUTO_SPACE_CJK_ASCII = "auto_space_cjk_ascii"
         private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val KEY_EN_SPACE_AFTER_PUNCT = "en_space_after_punct"
+        private const val KEY_EN_AUTO_SPACE_WORD = "en_auto_space_word"
         private const val KEY_AUTO_SWITCH_AFTER_APOSTROPHE = "auto_switch_after_apostrophe"
         private const val KEY_LONG_PRESS_SYMBOL = "long_press_symbol"
         private const val KEY_LONG_PRESS_DELAY_MS = "long_press_delay_ms"
@@ -726,6 +785,7 @@ class LitePrefs(context: Context) {
         private const val KEY_SOUND_VOLUME = "sound_volume"
         private const val KEY_POPUP_ENABLED = "popup_enabled"
         private const val KEY_SWIPE_DOWN_SYMBOL = "swipe_down_symbol"
+        private const val KEY_SWIPE_SYMBOL_MODE = "key_swipe_symbol_mode"
         private const val KEY_KEYBOARD_HEIGHT_PERCENT = "keyboard_height_percent"
         private const val KEY_BOTTOM_PADDING_EXTRA_DP = "bottom_padding_extra_dp"
         private const val KEY_CANDIDATE_FONT_SIZE_SP = "candidate_font_size_sp"

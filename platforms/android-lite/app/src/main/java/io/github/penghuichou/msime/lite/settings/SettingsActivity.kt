@@ -1,5 +1,6 @@
 package io.github.penghuichou.msime.lite.settings
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -34,6 +35,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import io.github.penghuichou.msime.lite.R
+import io.github.penghuichou.msime.lite.contacts.ContactsNameReader
 import io.github.penghuichou.msime.lite.engine.AssetExtractor
 import io.github.penghuichou.msime.lite.engine.NativeEngine
 import io.github.penghuichou.msime.lite.feedback.FeedbackManager
@@ -95,6 +97,18 @@ class SettingsActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) saveCustomThemeBackground(uri)
+    }
+
+    private val requestContactsPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            syncContactsNow(showToast = true)
+        } else {
+            clearContactsNow(showToast = false)
+            Toast.makeText(this, "未授予通讯录权限，已保持关闭", Toast.LENGTH_SHORT).show()
+            renderCurrentPage()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -367,6 +381,10 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("中英混合词与整句混输", "全小写直出 C盘、UP主、B站、docker容器 等词（默认不抢首位，选满词频自动前移）", prefs.mixedCjkEnglish) {
                 prefs.mixedCjkEnglish = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("双拼三/四字词语与成语简拼", "输入声母简拼直出高频三/四字词与成语（兼容 zmhu 与 zmhs，不抢合法双拼首位）", prefs.shuangpinJianpin) {
+                prefs.shuangpinJianpin = it
             })
             box.addView(buildHairlineDivider())
             box.addView(buildSliderRow("英文候选触发字母数", 2f, 6f, prefs.englishMinLen.toFloat(), 1f) { v ->
@@ -729,6 +747,10 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.enSpaceAfterPunct = it
             })
             box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("英文单词后自动插入空格", "英文词上屏后自动补空格，紧跟标点时自动回删多余空格", prefs.enAutoSpaceAfterWord) {
+                prefs.enAutoSpaceAfterWord = it
+            })
+            box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("输入撇号后自动切换", "在符号键盘输入 ' 或 ’ 后自动切回字母键盘", prefs.autoSwitchAfterApostrophe) {
                 prefs.autoSwitchAfterApostrophe = it
             })
@@ -740,11 +762,14 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.longPressDelayMs = v.toInt()
             })
             box.addView(buildHairlineDivider())
-            box.addView(buildSwitchRow("快速下滑按键输入符号", "在字母键上向下滑动快速输入角标符号", prefs.swipeDownSymbolEnabled) {
-                prefs.swipeDownSymbolEnabled = it
+            val swipeModeValues = arrayOf(LitePrefs.KEY_SWIPE_OFF, LitePrefs.KEY_SWIPE_DOWN, LitePrefs.KEY_SWIPE_UP)
+            val swipeModeLabels = arrayOf("关闭", "下滑输入", "上滑输入")
+            val swipeModeIdx = swipeModeValues.indexOf(prefs.keySwipeSymbolMode).let { if (it >= 0) it else 1 }
+            box.addView(buildChoiceRow("滑动按键输入角标数字与符号", swipeModeLabels, swipeModeIdx) { idx ->
+                prefs.keySwipeSymbolMode = swipeModeValues[idx]
             })
             val sensLabels = arrayOf("低", "正常", "高")
-            box.addView(buildChoiceRow("下滑输入灵敏度（低更防误触，高更灵敏）", sensLabels, prefs.swipeDownSensitivity) { idx ->
+            box.addView(buildChoiceRow("滑动输入灵敏度（低更防误触，高更灵敏）", sensLabels, prefs.swipeDownSensitivity) { idx ->
                 prefs.swipeDownSensitivity = idx
             })
         })
@@ -859,6 +884,38 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             box.addView(row)
+        })
+
+        addSectionHeader("通讯录姓名词库（隐私最小化）")
+        contentColumn.addView(buildSectionCard { box ->
+            val contactsSub = if (prefs.contactsNameEnabled && ContactsNameReader.hasPermission(this)) {
+                "仅读取联系人姓名（不读电话与邮箱），本地离线已载入 ${prefs.contactsSyncedCount} 个姓名"
+            } else {
+                "开启后仅读取通讯录中文姓名用于打字候选，绝不读取联系方式；关闭后立即清空缓存"
+            }
+            box.addView(buildSwitchRow("读取通讯录姓名", contactsSub, prefs.contactsNameEnabled && ContactsNameReader.hasPermission(this)) { enabled ->
+                if (enabled) {
+                    if (ContactsNameReader.hasPermission(this)) {
+                        syncContactsNow(showToast = true)
+                    } else {
+                        requestContactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                } else {
+                    clearContactsNow(showToast = true)
+                    renderCurrentPage()
+                }
+            })
+            if (prefs.contactsNameEnabled && ContactsNameReader.hasPermission(this)) {
+                box.addView(buildHairlineDivider())
+                box.addView(MaterialButton(this).apply {
+                    text = "立即刷新通讯录姓名"
+                    setOnClickListener {
+                        syncContactsNow(showToast = true)
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(10)
+                })
+            }
         })
     }
 
@@ -1193,6 +1250,40 @@ class SettingsActivity : AppCompatActivity() {
             renderCurrentPage()
         }.onFailure { e ->
             Toast.makeText(this, "导入失败: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun syncContactsNow(showToast: Boolean) {
+        runCatching {
+            val (count, namesJson) = ContactsNameReader.readChineseNamesJson(this)
+            val dirs = AssetExtractor.ensureExtracted(this)
+            File(dirs.userDataDir, "contacts_names.json").writeText(namesJson)
+            prefs.contactsSyncedCount = count
+            prefs.contactsNameEnabled = true
+            runCatching { NativeEngine.syncContacts(namesJson) }
+            count
+        }.onSuccess { count ->
+            if (showToast) {
+                Toast.makeText(this, "已本地同步 $count 个通讯录姓名（不含联系方式）", Toast.LENGTH_SHORT).show()
+            }
+            renderCurrentPage()
+        }.onFailure { e ->
+            Toast.makeText(this, "同步通讯录姓名失败: ${e.message}", Toast.LENGTH_LONG).show()
+            renderCurrentPage()
+        }
+    }
+
+    private fun clearContactsNow(showToast: Boolean) {
+        prefs.contactsNameEnabled = false
+        prefs.contactsSyncedCount = 0
+        runCatching { NativeEngine.clearContacts() }
+        runCatching {
+            val baseUser = File(File(filesDir, "msime-lite"), "user")
+            File(baseUser, "contacts_names.json").delete()
+            File(baseUser, "contacts_freq.json").delete()
+        }
+        if (showToast) {
+            Toast.makeText(this, "已关闭并清空本地通讯录姓名缓存", Toast.LENGTH_SHORT).show()
         }
     }
 }

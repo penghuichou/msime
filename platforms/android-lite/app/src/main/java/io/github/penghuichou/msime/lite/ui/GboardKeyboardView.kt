@@ -475,17 +475,24 @@ class GboardKeyboardView(
                     return true
                 }
 
-                val dy = y - downY
+                val swipeMode = prefs.keySwipeSymbolMode
                 val dx = abs(x - downX)
-                val canSwipeDown = prefs.swipeDownSymbolEnabled && !longPressTriggered && k.spec.longPressText.isNotEmpty() &&
+                val pull = when (swipeMode) {
+                    LitePrefs.KEY_SWIPE_UP -> downY - y
+                    LitePrefs.KEY_SWIPE_DOWN -> y - downY
+                    else -> 0f
+                }
+                val canSwipeSymbol = swipeMode != LitePrefs.KEY_SWIPE_OFF &&
+                    !longPressTriggered &&
+                    k.spec.longPressText.isNotEmpty() &&
                     (k.spec.action == KeyActionType.CHAR || k.spec.action == KeyActionType.COMMA || k.spec.action == KeyActionType.PERIOD)
-                var pullingDownIntent = false
+                var pullingSymbolIntent = false
 
-                if (canSwipeDown) {
+                if (canSwipeSymbol) {
                     val holdMs = SystemClock.uptimeMillis() - downTimeMs
-                    val verticalCone = dy > dx * 1.55f
+                    val verticalCone = pull > dx * 1.55f
                     if (!swipeDownArmed && verticalCone &&
-                        ((dy > swipeDownThresholdPx() && holdMs >= swipeDownMinHoldMs()) || dy > swipeDownFastThresholdPx())
+                        ((pull > swipeDownThresholdPx() && holdMs >= swipeDownMinHoldMs()) || pull > swipeDownFastThresholdPx())
                     ) {
                         swipeDownArmed = true
                         handler.removeCallbacks(longPressRunnable)
@@ -495,7 +502,7 @@ class GboardKeyboardView(
                         }
                         invalidate()
                         return true
-                    } else if (swipeDownArmed && dy < swipeDownCancelPx) {
+                    } else if (swipeDownArmed && pull < swipeDownCancelPx) {
                         swipeDownArmed = false
                         if (prefs.keyPopupEnabled && !suppressPopupPreview && k.spec.action == KeyActionType.CHAR) {
                             popupPreview.show(this, k.drawRect, k.spec.label)
@@ -504,14 +511,13 @@ class GboardKeyboardView(
                         return true
                     } else if (swipeDownArmed) {
                         return true
-                    } else if (dy > swipeDownLockPx && dy > dx * 1.35f) {
-                        // Finger is deliberately pulling downward on this key; keep it locked
-                        // so moving across the bottom edge doesn't switch to the row below.
-                        pullingDownIntent = true
+                    } else if (pull > swipeDownLockPx && pull > dx * 1.35f) {
+                        // 手指正沿设定方向（下滑或上滑）拉动以触发角标符号，锁定当前键防止误切到上下行按键
+                        pullingSymbolIntent = true
                     }
                 }
 
-                if (!longPressTriggered && !swipeDownArmed && !pullingDownIntent) {
+                if (!longPressTriggered && !swipeDownArmed && !pullingSymbolIntent) {
                     val movedHit = findKey(x, y)
                     if (movedHit != null && movedHit !== pressedKey &&
                         (movedHit.spec.action == KeyActionType.CHAR || movedHit.spec.action == KeyActionType.LITERAL)

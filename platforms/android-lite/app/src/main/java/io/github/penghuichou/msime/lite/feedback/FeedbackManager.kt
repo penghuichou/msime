@@ -175,7 +175,8 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
     private fun loadSynthesizedSounds() {
         runCatching { File(appContext.cacheDir, "msime_key_clicks_v2").deleteRecursively() }
         runCatching { File(appContext.cacheDir, "msime_key_clicks_v3").deleteRecursively() }
-        val dir = File(appContext.cacheDir, "msime_key_clicks_v4").apply { mkdirs() }
+        runCatching { File(appContext.cacheDir, "msime_key_clicks_v4").deleteRecursively() }
+        val dir = File(appContext.cacheDir, "msime_key_clicks_v5").apply { mkdirs() }
         // 对齐 Gboard 无音高沉闷触感声：二阶低通滤波宽带瞬态噪声 + 极短下扫低频敲击体，彻底消除纯正弦共振带来的“鼻音感”
         val specs = mapOf(
             KeyZone.LETTER to ThockSpec(
@@ -231,16 +232,16 @@ class FeedbackManager(context: Context, private val prefs: LitePrefs) {
                 seed = 0x4D5E6F7A,
             ),
             KeyZone.BACKSPACE to ThockSpec(
-                durationMs = 8,
-                lpfHz = 1820.0,
-                hpfHz = 360.0,
-                noiseDecay = 900.0,
-                thumpStartHz = 270.0,
-                thumpEndHz = 120.0,
-                thumpDecay = 1050.0,
-                noiseMix = 0.80,
-                thumpMix = 0.20,
-                peakAmp = 23500.0,
+                durationMs = 9,
+                lpfHz = 1120.0,
+                hpfHz = 175.0,
+                noiseDecay = 780.0,
+                thumpStartHz = 215.0,
+                thumpEndHz = 88.0,
+                thumpDecay = 820.0,
+                noiseMix = 0.72,
+                thumpMix = 0.28,
+                peakAmp = 16200.0,
                 seed = 0x5E6F7A8B,
             ),
         )

@@ -100,6 +100,12 @@ object NativeEngine {
     private external fun nativeEnterLocalMode(mode: String): String
 
     @JvmStatic
+    private external fun nativeSyncContacts(namesJson: String): String
+
+    @JvmStatic
+    private external fun nativeClearContacts(): String
+
+    @JvmStatic
     private external fun nativeResetContext(): String
 
     @JvmStatic
@@ -158,6 +164,12 @@ object NativeEngine {
 
     fun enterLocalMode(mode: String): EngineResponse =
         parse(nativeEnterLocalMode(mode))
+
+    fun syncContacts(namesJson: String): EngineResponse =
+        parse(nativeSyncContacts(namesJson))
+
+    fun clearContacts(): EngineResponse =
+        parse(nativeClearContacts())
 
     fun resetContext(): EngineResponse = parse(nativeResetContext())
 

@@ -436,7 +436,8 @@ class QuickMenuPanelView(
         fun syncPages(count: Int, page: Int) {
             totalPages = count.coerceAtLeast(1)
             activePage = page.coerceIn(0, totalPages - 1)
-            applyChildPageDimensions()
+            applyChildPageDimensions(viewportWidth(), viewportHeight())
+            requestLayout()
             post { snapToPage(activePage, animated = false) }
         }
 
@@ -455,9 +456,7 @@ class QuickMenuPanelView(
             onPageChanged?.invoke(clamped)
         }
 
-        private fun applyChildPageDimensions() {
-            val pw = viewportWidth()
-            val ph = viewportHeight()
+        private fun applyChildPageDimensions(pw: Int, ph: Int) {
             if (pw <= 0 || ph <= 0) return
             val container = getChildAt(0) as? ViewGroup ?: return
             for (i in 0 until container.childCount) {
@@ -471,10 +470,21 @@ class QuickMenuPanelView(
             }
         }
 
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // 在 super.onMeasure 前直接写入每页精确像素宽高，避免 HorizontalScrollView 的 UNSPECIFIED 水平测量导致页宽塌缩露边
+            val pw = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+            val ph = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
+            applyChildPageDimensions(pw, ph)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            applyChildPageDimensions()
-            post { snapToPage(activePage, animated = false) }
+            post {
+                applyChildPageDimensions(viewportWidth(), viewportHeight())
+                requestLayout()
+                snapToPage(activePage, animated = false)
+            }
         }
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {

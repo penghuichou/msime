@@ -3,9 +3,11 @@
 
 #![allow(non_snake_case)]
 
+pub mod contacts_lexicon;
 pub mod engine_bridge;
 pub mod mixed_lexicon;
 pub mod s2t;
+pub mod shuangpin_jianpin;
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring, JNI_TRUE};
@@ -272,6 +274,34 @@ pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine
             state: Default::default(),
         },
     };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeSyncContacts(
+    mut env: JNIEnv,
+    _class: JClass,
+    names_json: JString,
+) -> jstring {
+    let resp = match get_string(&mut env, &names_json) {
+        Ok(json) => ENGINE.sync_contacts(&json),
+        Err(e) => EngineResponse {
+            ok: false,
+            handled: false,
+            commit: None,
+            error: Some(e),
+            state: Default::default(),
+        },
+    };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_penghuichou_msime_lite_engine_NativeEngine_nativeClearContacts(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let resp = ENGINE.clear_contacts();
     to_jstring(&mut env, &resp)
 }
 
