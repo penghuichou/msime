@@ -102,10 +102,7 @@ impl ShuangpinJianpinStore {
             b'i' => "ch",
             b'v' => "zh",
             b'a' | b'e' | b'o' => return false,
-            other => match std::str::from_utf8(&[other]) {
-                Ok(s) => s,
-                Err(_) => return false,
-            },
+            _ => &pair[..1],
         };
         let finals = Self::finals_for_key(b[1], profile);
         for fin in finals {
