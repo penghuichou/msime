@@ -1991,6 +1991,31 @@ class MsimeLiteService : InputMethodService() {
         refreshKeyboardRows()
     }
 
+    private fun deleteTextBeforeCursor() {
+        // Smart paired punctuation delete: if cursor is between an empty pair like (|), delete both!
+        val ic = currentInputConnection
+        if (ic != null && (prefs.pairedPunctZh || prefs.pairedPunctEn)) {
+            val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+            val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
+            if (before.length == 1 && after.length == 1 && (before to after) in ALL_PAIRS) {
+                ic.deleteSurroundingText(1, 1)
+                return
+            }
+        }
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+    }
+
+    private fun clearPredictionCandidates() {
+        currentState = currentState.copy(candidates = emptyList())
+        candidateBar?.updateCandidates("", emptyList())
+        if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
+            setOverlay(ActiveOverlay.NONE)
+        }
+        if (engineReady) {
+            runEngine { NativeEngine.resetContext() }
+        }
+    }
+
     private fun handleBackspaceAction() {
         lastIdleSpaceTimeMs = 0L
         pendingEnAutoSpace = false
@@ -2005,26 +2030,12 @@ class MsimeLiteService : InputMethodService() {
                 resp
             }
         } else if (currentState.candidates.isNotEmpty()) {
-            currentState = currentState.copy(candidates = emptyList())
-            candidateBar?.updateCandidates("", emptyList())
-            if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
-                setOverlay(ActiveOverlay.NONE)
-            }
-            if (engineReady) {
-                runEngine { NativeEngine.resetContext() }
+            clearPredictionCandidates()
+            if (prefs.backspaceDeleteWithPrediction) {
+                deleteTextBeforeCursor()
             }
         } else {
-            // Smart paired punctuation delete: if cursor is between an empty pair like (|), delete both!
-            val ic = currentInputConnection
-            if (ic != null && (prefs.pairedPunctZh || prefs.pairedPunctEn)) {
-                val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
-                val after = ic.getTextAfterCursor(1, 0)?.toString().orEmpty()
-                if (before.length == 1 && after.length == 1 && (before to after) in ALL_PAIRS) {
-                    ic.deleteSurroundingText(1, 1)
-                    return
-                }
-            }
-            sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            deleteTextBeforeCursor()
         }
     }
 
@@ -2384,8 +2395,10 @@ class MsimeLiteService : InputMethodService() {
             return
         }
         if (currentState.candidates.isNotEmpty()) {
-            handleBackspaceAction()
-            return
+            clearPredictionCandidates()
+            if (!prefs.backspaceDeleteWithPrediction) {
+                return
+            }
         }
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(24, 0)?.toString().orEmpty()

@@ -234,6 +234,7 @@ class SettingsActivity : AppCompatActivity() {
             append(prefs.activeChineseSchemeLabel())
             if (prefs.traditionalChinese) append(" · 繁体")
             if (prefs.mixedEmoji) append(" · Emoji")
+            if (prefs.mixedSymbol) append(" · 符号")
             if (prefs.mixedEnglish) append(" · 英混(${prefs.englishMinLen}字)")
         }
         val hcSub = if (!prefs.helpcodeEnabled) {
@@ -371,6 +372,10 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.mixedEmoji = it
             })
             box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("候选词符号联想", "输入拼音时推荐数学、序号与单位符号（如 等于 → =、大于 → > ≥、一 → ①）", prefs.mixedSymbol) {
+                prefs.mixedSymbol = it
+            })
+            box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("中文下混输英文单词", "双拼/全拼下第 1 位保持中文，第 2 位显示匹配的英文词", prefs.mixedEnglish) {
                 prefs.mixedEnglish = it
             })
@@ -493,6 +498,10 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("后续字词联想", "上屏后在候选栏预测下一个可能输入的词", prefs.nextWordPrediction) {
                 prefs.nextWordPrediction = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("有联想词时退格直接删字", "开启后点一次删除同时删掉已上屏文字和联想；关闭则首次删联想、二次删文字", prefs.backspaceDeleteWithPrediction) {
+                prefs.backspaceDeleteWithPrediction = it
             })
         })
     }

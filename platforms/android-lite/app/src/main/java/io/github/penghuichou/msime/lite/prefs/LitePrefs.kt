@@ -133,6 +133,14 @@ class LitePrefs(context: Context) {
             bumpConfigVersion()
         }
 
+    /** 候选词符号联想开关（如 等于 -> =、大于 -> > ≥、一 -> ①，与 Emoji 开关独立，默认开） */
+    var mixedSymbol: Boolean
+        get() = prefs.getBoolean(KEY_MIXED_SYMBOL, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MIXED_SYMBOL, value).apply()
+            bumpConfigVersion()
+        }
+
     var mixedEnglish: Boolean
         get() = prefs.getBoolean(KEY_MIXED_ENGLISH, true)
         set(value) {
@@ -215,6 +223,11 @@ class LitePrefs(context: Context) {
             prefs.edit().putBoolean(KEY_NEXT_WORD_PREDICTION, value).apply()
             bumpConfigVersion()
         }
+
+    /** 非组字态存在联想词时，按退格是否一次同时删掉上屏文字和联想词（关闭则首次清联想、二次删文字） */
+    var backspaceDeleteWithPrediction: Boolean
+        get() = prefs.getBoolean(KEY_BACKSPACE_DELETE_WITH_PREDICTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_BACKSPACE_DELETE_WITH_PREDICTION, value).apply()
 
     var touchCorrection: Boolean
         get() = prefs.getBoolean(KEY_TOUCH_CORRECTION, true)
@@ -682,6 +695,7 @@ class LitePrefs(context: Context) {
         put("learning", learning)
         put("shuangpinPreeditRaw", shuangpinPreeditRaw)
         put("mixedEmoji", mixedEmoji)
+        put("mixedSymbol", mixedSymbol)
         put("mixedEnglish", mixedEnglish)
         put("mixedCjkEnglish", mixedCjkEnglish)
         put("englishMinLen", englishMinLen)
@@ -757,6 +771,7 @@ class LitePrefs(context: Context) {
         private const val KEY_AUTOCORRECT = "autocorrect"
         private const val KEY_LEARNING = "learning"
         private const val KEY_MIXED_EMOJI = "mixed_emoji"
+        private const val KEY_MIXED_SYMBOL = "mixed_symbol"
         private const val KEY_MIXED_ENGLISH = "mixed_english"
         private const val KEY_MIXED_CJK_ENGLISH = "mixed_cjk_english"
         private const val KEY_TRADITIONAL_CHINESE = "traditional_chinese"
@@ -768,6 +783,7 @@ class LitePrefs(context: Context) {
         private const val KEY_FREQUENCY_TRIGGER_COUNT = "frequency_trigger_count"
         private const val KEY_FREQUENCY_LINEAR_STEP = "frequency_linear_step"
         private const val KEY_NEXT_WORD_PREDICTION = "next_word_prediction"
+        private const val KEY_BACKSPACE_DELETE_WITH_PREDICTION = "backspace_delete_with_prediction"
         private const val KEY_TOUCH_CORRECTION = "touch_correction"
         private const val KEY_AUTOCORRECT_TRANSPOSITION = "autocorrect_transposition"
         private const val KEY_AUTOCORRECT_NEIGHBOR = "autocorrect_neighbor"

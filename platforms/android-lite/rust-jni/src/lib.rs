@@ -382,15 +382,19 @@ mod tests {
         assert!(cfg.direct_helpcode);
         assert!(cfg.direct_helpcode_slash);
         assert!(cfg.learning);
+        assert!(cfg.mixed_emoji);
+        assert!(cfg.mixed_symbol);
     }
 
     #[test]
     fn config_round_trips_camel_case_json() {
-        let json = r#"{"scheme":"quanpin","helpcodeEnabled":true,"helpcodeSchema":"ziranma","directHelpcode":false}"#;
+        let json = r#"{"scheme":"quanpin","helpcodeEnabled":true,"helpcodeSchema":"ziranma","directHelpcode":false,"mixedEmoji":false,"mixedSymbol":true}"#;
         let cfg: LiteConfig = serde_json::from_str(json).expect("valid config json");
         assert_eq!(cfg.scheme, "quanpin");
         assert_eq!(cfg.helpcode_schema, "ziranma");
         assert!(!cfg.direct_helpcode);
         assert!(cfg.direct_helpcode_slash);
+        assert!(!cfg.mixed_emoji);
+        assert!(cfg.mixed_symbol);
     }
 }

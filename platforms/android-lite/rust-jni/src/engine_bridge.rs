@@ -22,7 +22,30 @@ use crate::s2t::S2tConverter;
 use crate::shuangpin_jianpin::{ShuangpinJianpinStore, JIANPIN_INDEX_BASE};
 
 const MAX_CANDIDATES: usize = 120;
+/// 伴随数学符号虚拟候选索引基址（与混合词表 900_000、简拼 920_000、联系人 940_000、RAW 999_999 隔离）。
+const SYMBOL_EXTRA_INDEX_BASE: usize = 960_000;
 const RAW_CANDIDATE_INDEX: usize = 999_999;
+
+/// 补充常见数学运算符号（不改动上游 `symbol_candidates.tsv`）：
+/// - 「大于」在 `>` 后补充 `≥`，「小于」在 `<` 后补充 `≤`，「减号」在 `−` 后补充 `-`
+/// - 单音节「加/减/乘/除」在第 4 位起补充 `+`/`-`/`×`/`÷`（不挤动前三个汉字）
+const EXTRA_SYMBOL_TABLE: &[&str] = &["≥", "≤", "-", "+", "×", "÷"];
+
+fn extra_symbol_index(sym: &str) -> Option<usize> {
+    EXTRA_SYMBOL_TABLE
+        .iter()
+        .position(|&s| s == sym)
+        .map(|offset| SYMBOL_EXTRA_INDEX_BASE + offset)
+}
+
+fn matches_single_syllable(raw_letters: &str, quanpin: &str, cfg: &LiteConfig) -> bool {
+    if cfg.scheme == "quanpin" {
+        raw_letters == quanpin
+    } else {
+        msime_engine::host::encode_shuangpin(quanpin, &cfg.shuangpin_profile)
+            .is_some_and(|sp| sp == raw_letters)
+    }
+}
 
 /// 按用户已输入的英文大小写形式同步调整英文候选词大小写：
 /// - 全小写输入：保留词典原始形式（如 iPhone、Google、hello）
@@ -89,6 +112,9 @@ pub struct LiteConfig {
     /// Show matching Emoji candidates alongside Chinese words (e.g. wwxn -> 微笑 + 😊)
     #[serde(default = "default_true")]
     pub mixed_emoji: bool,
+    /// 输入拼音/双拼时在候选词中联想数学、数字序号、单位与标点符号（如 等于 -> ＝ =、大于 -> > ≥、一 -> ①）
+    #[serde(default = "default_true")]
+    pub mixed_symbol: bool,
     /// Show matching English word candidates in Chinese schemes (kept at slot #2 after Chinese #1)
     #[serde(default = "default_true")]
     pub mixed_english: bool,
@@ -172,6 +198,7 @@ impl Default for LiteConfig {
             learning: true,
             shuangpin_preedit_raw: true,
             mixed_emoji: true,
+            mixed_symbol: true,
             mixed_english: true,
             mixed_cjk_english: true,
             english_min_len: default_english_min_len(),
@@ -339,8 +366,9 @@ impl EngineManager {
         } else {
             0
         };
-        // Mixed Emoji, English & guarded CJK-English multilingual sentence decoding in Chinese mode
-        opts.mixed_candidates = cfg.mixed_emoji || cfg.mixed_english || cfg.mixed_cjk_english;
+        // Mixed Emoji, Symbol, English & guarded CJK-English multilingual sentence decoding in Chinese mode
+        opts.mixed_candidates =
+            cfg.mixed_emoji || cfg.mixed_symbol || cfg.mixed_english || cfg.mixed_cjk_english;
         opts.english = EnglishInputOptions {
             mixed_candidates: cfg.mixed_english,
             minimum_prefix: cfg.english_min_len.clamp(1, 8),
@@ -349,7 +377,7 @@ impl EngineManager {
         opts.expressive = MixedExpressiveOptions {
             emoji_candidates: cfg.mixed_emoji,
             kaomoji_candidates: false,
-            symbol_candidates: false,
+            symbol_candidates: cfg.mixed_symbol,
         };
         opts.multilingual_languages = if cfg.mixed_cjk_english {
             vec![Language::Chinese, Language::English]
@@ -506,7 +534,11 @@ impl EngineManager {
                 if !dedicated_en && source == CandidateSource::EnglishDictionary && !allow_english {
                     return None;
                 }
-                if !dedicated_en && source == CandidateSource::Emoji && !cfg.mixed_emoji {
+                if !dedicated_en
+                    && source == CandidateSource::Emoji
+                    && !cfg.mixed_emoji
+                    && !cfg.mixed_symbol
+                {
                     return None;
                 }
                 if !dedicated_en
@@ -645,7 +677,12 @@ impl EngineManager {
                 let mut cursor = if !valid_sp_base || rows.is_empty() {
                     0usize
                 } else {
-                    rows.len().min(2)
+                    // 保留紧跟在首选后的 Emoji/符号候选（如 等于 -> ＝ =、大于 -> > ＞），不被简拼拆散
+                    let mut c = 1usize;
+                    while c < rows.len() && c < 4 && rows[c].source == CandidateSource::Emoji {
+                        c += 1;
+                    }
+                    c.max(2).min(rows.len())
                 };
                 for m in jp_hits {
                     if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
@@ -765,6 +802,83 @@ impl EngineManager {
             }
         }
 
+        // Rule 5.5: 候选词符号联想补充（仅在开启 mixed_symbol 时生效，不抢首位）：
+        // - 引擎已为「大于 / 小于 / 减号」命中主符号时，紧随补充常用伴随符号 `≥` / `≤` / `-`
+        // - 单音节「加 / 减 / 乘 / 除」在第 4 位起补充 `+` / `-` / `×` / `÷`，不挤动前三个汉字
+        if !dedicated_en
+            && cfg.mixed_symbol
+            && !rows.is_empty()
+            && !raw_letters.is_empty()
+            && snap
+                .editing_text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'\'')
+        {
+            for &(anchor, base_sym, companion) in &[
+                ("大于", ">", "≥"),
+                ("小于", "<", "≤"),
+                ("减号", "−", "-"),
+            ] {
+                if rows.iter().any(|r| r.dto.word == companion) {
+                    continue;
+                }
+                if !rows.iter().any(|r| r.dto.word == anchor) {
+                    continue;
+                }
+                if let (Some(sym_pos), Some(vidx)) = (
+                    rows.iter()
+                        .position(|r| r.source == CandidateSource::Emoji && r.dto.word == base_sym),
+                    extra_symbol_index(companion),
+                ) {
+                    let pos = (sym_pos + 1).min(rows.len());
+                    rows.insert(
+                        pos,
+                        Row {
+                            dto: CandidateDto {
+                                index: vidx,
+                                word: companion.to_owned(),
+                                annotation: String::new(),
+                            },
+                            source: CandidateSource::Emoji,
+                            skip_s2t: true,
+                        },
+                    );
+                }
+            }
+
+            for &(qp, anchor, sym) in &[
+                ("jia", "加", "+"),
+                ("jian", "减", "-"),
+                ("cheng", "乘", "×"),
+                ("chu", "除", "÷"),
+            ] {
+                if !matches_single_syllable(&raw_letters, qp, cfg) {
+                    continue;
+                }
+                if rows.iter().any(|r| r.dto.word == sym) {
+                    continue;
+                }
+                if let (Some(anchor_pos), Some(vidx)) = (
+                    rows.iter().position(|r| r.dto.word == anchor),
+                    extra_symbol_index(sym),
+                ) {
+                    let pos = (anchor_pos + 1).max(3).min(rows.len());
+                    rows.insert(
+                        pos,
+                        Row {
+                            dto: CandidateDto {
+                                index: vidx,
+                                word: sym.to_owned(),
+                                annotation: String::new(),
+                            },
+                            source: CandidateSource::Emoji,
+                            skip_s2t: true,
+                        },
+                    );
+                }
+            }
+        }
+
         if cfg.traditional_chinese && !dedicated_en {
             let mut deduped: Vec<CandidateDto> = Vec::with_capacity(rows.len().min(MAX_CANDIDATES));
             for mut r in rows {
@@ -841,7 +955,11 @@ impl EngineManager {
     }
 
     fn is_contacts_index(index: usize) -> bool {
-        (CONTACTS_INDEX_BASE..RAW_CANDIDATE_INDEX).contains(&index)
+        (CONTACTS_INDEX_BASE..SYMBOL_EXTRA_INDEX_BASE).contains(&index)
+    }
+
+    fn is_symbol_extra_index(index: usize) -> bool {
+        (SYMBOL_EXTRA_INDEX_BASE..RAW_CANDIDATE_INDEX).contains(&index)
     }
 
     pub fn init(
@@ -1109,7 +1227,7 @@ impl EngineManager {
             let ok = active.contacts.pin(index);
             return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
         }
-        if Self::is_jianpin_index(index) {
+        if Self::is_jianpin_index(index) || Self::is_symbol_extra_index(index) {
             return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.pin(index);
@@ -1132,7 +1250,7 @@ impl EngineManager {
             let ok = active.contacts.remove(index);
             return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
         }
-        if Self::is_jianpin_index(index) {
+        if Self::is_jianpin_index(index) || Self::is_symbol_extra_index(index) {
             return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.remove(index);
@@ -1191,6 +1309,15 @@ impl EngineManager {
             return Some(EngineResponse::ok(
                 true,
                 Some(name),
+                Self::snapshot_dto(active),
+            ));
+        }
+        if Self::is_symbol_extra_index(index) {
+            let sym = EXTRA_SYMBOL_TABLE.get(index - SYMBOL_EXTRA_INDEX_BASE)?;
+            active.session.command(Command::Cancel);
+            return Some(EngineResponse::ok(
+                true,
+                Some((*sym).to_owned()),
                 Self::snapshot_dto(active),
             ));
         }
@@ -1936,6 +2063,119 @@ mod smoke_tests {
         assert!(
             !last.state.candidates.iter().any(|c| c.annotation == "联系人"),
             "Expected no contact candidates after clear_contacts"
+        );
+
+        // 验证候选词符号联想（等于 -> =、大于 -> > ≥、小于 -> < ≤、一 -> ①）及与 Emoji 开关相互独立
+        let cfg_sym = serde_json::json!({
+            "scheme": "shuangpin",
+            "shuangpinProfile": "xiaohe",
+            "mixedEmoji": false,
+            "mixedSymbol": true
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg_sym).ok);
+        // 等于 (dgyu) -> 包含 = 与 ＝
+        mgr.command(3);
+        for ch in b"dgyu" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(4).any(|c| c.word == "="),
+            "Expected '=' in top 4 candidates for 'dgyu', got: {:?}",
+            last.state.candidates
+        );
+        // 大于 (dayu) -> 同时包含 > 与 ≥，且 ≥ 可正常上屏
+        mgr.command(3);
+        for ch in b"dayu" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(4).any(|c| c.word == ">")
+                && last.state.candidates.iter().take(4).any(|c| c.word == "≥"),
+            "Expected '>' and '≥' in top 4 candidates for 'dayu', got: {:?}",
+            last.state.candidates
+        );
+        let ge_idx = last
+            .state
+            .candidates
+            .iter()
+            .find(|c| c.word == "≥")
+            .unwrap()
+            .index;
+        assert_eq!(mgr.select_candidate(ge_idx).commit.as_deref(), Some("≥"));
+        // 小于 (xnyu) -> 同时包含 < 与 ≤
+        for ch in b"xnyu" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(4).any(|c| c.word == "<")
+                && last.state.candidates.iter().take(4).any(|c| c.word == "≤"),
+            "Expected '<' and '≤' in top 4 candidates for 'xnyu', got: {:?}",
+            last.state.candidates
+        );
+        // 一 (yi) -> 包含 ①，且不抢占第 1 位
+        mgr.command(3);
+        for ch in b"yi" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.first().map(|c| c.word.as_str()) != Some("①")
+                && last.state.candidates.iter().take(8).any(|c| c.word == "①"),
+            "Expected '①' in top 8 without stealing #1 for 'yi', got: {:?}",
+            last.state.candidates
+        );
+        // mixedEmoji=false 时 微笑 (wwxn) 不出 Emoji
+        mgr.command(3);
+        for ch in b"wwxn" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last.state.candidates.iter().take(4).any(|c| {
+                !c.word.chars().any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+                    && c.word.chars().any(|ch| ch as u32 >= 0x2600)
+            }),
+            "mixedEmoji=false must NOT emit emoji for 'wwxn', got: {:?}",
+            last.state.candidates
+        );
+        // mixedSymbol=false, mixedEmoji=true 时 大于 不出 > / ≥，而 微笑 仍出 Emoji
+        let cfg_nosym = serde_json::json!({
+            "scheme": "shuangpin",
+            "shuangpinProfile": "xiaohe",
+            "mixedEmoji": true,
+            "mixedSymbol": false
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg_nosym).ok);
+        for ch in b"dayu" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last
+                .state
+                .candidates
+                .iter()
+                .any(|c| c.word == ">" || c.word == "≥"),
+            "mixedSymbol=false must NOT emit '>' or '≥' for 'dayu', got: {:?}",
+            last.state.candidates
+        );
+        mgr.command(3);
+        for ch in b"wwxn" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(4).any(|c| {
+                !c.word.chars().any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch))
+                    && c.word.chars().any(|ch| ch as u32 >= 0x2600)
+            }),
+            "mixedEmoji=true must still emit emoji when mixedSymbol=false, got: {:?}",
+            last.state.candidates
         );
 
         mgr.shutdown();
