@@ -677,12 +677,15 @@ impl EngineManager {
                 let mut cursor = if !valid_sp_base || rows.is_empty() {
                     0usize
                 } else {
-                    // 保留紧跟在首选后的 Emoji/符号候选（如 等于 -> ＝ =、大于 -> > ＞），不被简拼拆散
-                    let mut c = 1usize;
-                    while c < rows.len() && c < 4 && rows[c].source == CandidateSource::Emoji {
-                        c += 1;
-                    }
-                    c.max(2).min(rows.len())
+                    // 合法双拼基座：保留前 3 个重码及首页内已锚定的 Emoji/符号候选（如 小雨/小鱼/小于/< ≤），
+                    // 防止偶然命中的 4 字简拼插在锚定词与符号中间或把符号挤出首屏。
+                    let last_expressive = rows
+                        .iter()
+                        .take(8)
+                        .rposition(|r| r.source == CandidateSource::Emoji)
+                        .map(|idx| idx + 1)
+                        .unwrap_or(0);
+                    last_expressive.max(3).min(rows.len())
                 };
                 for m in jp_hits {
                     if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
@@ -2081,8 +2084,8 @@ mod smoke_tests {
             assert!(last.ok);
         }
         assert!(
-            last.state.candidates.iter().take(4).any(|c| c.word == "="),
-            "Expected '=' in top 4 candidates for 'dgyu', got: {:?}",
+            last.state.candidates.iter().take(6).any(|c| c.word == "="),
+            "Expected '=' in top 6 candidates for 'dgyu', got: {:?}",
             last.state.candidates
         );
         // 大于 (dayu) -> 同时包含 > 与 ≥，且 ≥ 可正常上屏
@@ -2092,9 +2095,9 @@ mod smoke_tests {
             assert!(last.ok);
         }
         assert!(
-            last.state.candidates.iter().take(4).any(|c| c.word == ">")
-                && last.state.candidates.iter().take(4).any(|c| c.word == "≥"),
-            "Expected '>' and '≥' in top 4 candidates for 'dayu', got: {:?}",
+            last.state.candidates.iter().take(8).any(|c| c.word == ">")
+                && last.state.candidates.iter().take(8).any(|c| c.word == "≥"),
+            "Expected '>' and '≥' in top 8 candidates for 'dayu', got: {:?}",
             last.state.candidates
         );
         let ge_idx = last
@@ -2111,9 +2114,21 @@ mod smoke_tests {
             assert!(last.ok);
         }
         assert!(
-            last.state.candidates.iter().take(4).any(|c| c.word == "<")
-                && last.state.candidates.iter().take(4).any(|c| c.word == "≤"),
-            "Expected '<' and '≤' in top 4 candidates for 'xnyu', got: {:?}",
+            last.state.candidates.iter().take(8).any(|c| c.word == "<")
+                && last.state.candidates.iter().take(8).any(|c| c.word == "≤"),
+            "Expected '<' and '≤' in top 8 candidates for 'xnyu', got: {:?}",
+            last.state.candidates
+        );
+        // 单音节 加 (jx) -> 包含 +，且不抢占第 1 位
+        mgr.command(3);
+        for ch in b"jx" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.first().map(|c| c.word.as_str()) != Some("+")
+                && last.state.candidates.iter().take(8).any(|c| c.word == "+"),
+            "Expected '+' in top 8 without stealing #1 for 'jx', got: {:?}",
             last.state.candidates
         );
         // 一 (yi) -> 包含 ①，且不抢占第 1 位
