@@ -50,7 +50,7 @@ use crate::types::{
     autocorrect_type, CandidateSource, FirstPageRows, FuzzyPinyinOptions, PersonalDictionaryKind,
     SentenceAssociationOptions, WordItem,
 };
-use crate::user_dictionary::journal::{has_matching_user_weight, record_user_insert};
+use crate::user_dictionary::journal::{record_user_insert, UserWeights};
 use crate::user_dictionary::ngram_store::PersonalNgramStore;
 use crate::user_dictionary::typo_profile::PersonalTypoProfile;
 
@@ -412,6 +412,7 @@ impl QuanpinDictionary {
             {
                 self.append_corrected_fuzzy_words(fuzzy, &mut rows);
             }
+            drop_corrected_sentences_with_fuzzy_words(&mut result, &rows, raw);
             // 同词的字面前缀不能遮住覆盖更多输入的模糊整词。
             merge_series_by_coverage(&mut result, rows);
             promote_learned_fuzzy_rows(&mut result, &self.paths.user(USER_JOURNAL));
@@ -1256,6 +1257,15 @@ impl QuanpinDictionary {
                     &alternatives,
                     result,
                 );
+                if resolution.unreadable_input {
+                    result = self.merge_alternative_tails(
+                        raw,
+                        primary_segmentation,
+                        &resolution.corrected,
+                        &alternatives,
+                        result,
+                    );
+                }
             }
             // Costlier readings go below the whole primary tier, so a frequent dearer correction (gau -> gai, weight 13) never precedes the cheaper one (gau -> gua, weight 10).
             for costlier in &resolution.costlier_corrected_cuts {
@@ -1411,6 +1421,63 @@ impl QuanpinDictionary {
         if rows.is_empty() {
             return result;
         }
+        let alternative_full = rows
+            .into_iter()
+            .map(|row| {
+                WordItem::new(
+                    row.key.clone(),
+                    row.value,
+                    row.weight,
+                    CandidateSource::Database,
+                    row.key,
+                )
+            })
+            .collect();
+        self.merge_into_primary_page(
+            raw,
+            primary_segmentation,
+            primary_segments,
+            alternative_full,
+            result,
+        )
+    }
+
+    /// 带简拼尾巴的同成本读法（`dhis` 的 `shi's`）：完整音节的精确查询查不到它们，按简拼级联查出后与主读法按词频合并。只给按字面读不通的输入用，读得通的输入照旧只取主读法。
+    fn merge_alternative_tails(
+        &mut self,
+        raw: &str,
+        primary_segmentation: &str,
+        primary_segments: &[String],
+        alternatives: &[Vec<String>],
+        result: Vec<WordItem>,
+    ) -> Vec<WordItem> {
+        let mut rows = Vec::new();
+        for cut in alternatives {
+            if cut.last().is_some_and(|tail| !is_intact(tail)) {
+                let found = self.database.query_segments_keyed_flat(
+                    cut,
+                    ALTERNATIVE_SEGMENTATION_CANDIDATE_LIMIT,
+                    QuerySource::Quanpin,
+                );
+                rows.extend(matched_items(found, &join_segments(cut)));
+            }
+        }
+        if rows.is_empty() {
+            return result;
+        }
+        rows.sort_by_key(|item| std::cmp::Reverse(item.weight));
+        self.merge_into_primary_page(raw, primary_segmentation, primary_segments, rows, result)
+    }
+
+    /// 备选读法的行与主读法吃完全部按键的行按词频合并，`alternative_full` 须按词频降序。
+    fn merge_into_primary_page(
+        &mut self,
+        raw: &str,
+        primary_segmentation: &str,
+        primary_segments: &[String],
+        alternative_full: Vec<WordItem>,
+        result: Vec<WordItem>,
+    ) -> Vec<WordItem> {
         let cache_key = path_cache_key(raw, primary_segmentation);
         enum PrimaryPage<'a> {
             Cached(&'a PathPage),
@@ -1425,18 +1492,6 @@ impl QuanpinDictionary {
                 primary_segments,
             ))
         };
-        let alternative_full = rows
-            .into_iter()
-            .map(|row| {
-                WordItem::new(
-                    row.key.clone(),
-                    row.value,
-                    row.weight,
-                    CandidateSource::Database,
-                    row.key,
-                )
-            })
-            .collect();
         match primary_full {
             PrimaryPage::Cached(page) => {
                 merge_alternative_rows(result, page.cloned_rows(cache_key), alternative_full)
@@ -2142,17 +2197,26 @@ impl QuanpinDictionary {
 
 /// 模糊行默认留在字面候选之后；用户调频过的模糊行要和同覆盖的字典行按新权重比较，否则它永远跨不过字面候选组（#11321）。只在日志确认这条权重由用户写入时启用，保留未学习模糊候选的原有站位。
 fn promote_learned_fuzzy_rows(rows: &mut [WordItem], user_db: &std::path::Path) {
-    let learned = rows.iter().any(|row| {
-        row.fuzzy
-            && row.source.is_dictionary()
-            && has_matching_user_weight(
-                user_db,
-                PersonalDictionaryKind::Pinyin,
-                &row.canonical_pinyin,
-                &row.word,
-                row.weight,
-            )
-    });
+    let is_candidate = |row: &WordItem| row.fuzzy && row.source.is_dictionary();
+    if !rows.iter().any(is_candidate) {
+        return;
+    }
+    let Some(weights) = UserWeights::open(user_db, PersonalDictionaryKind::Pinyin) else {
+        return;
+    };
+    // 每行只查一次：`xin` 这类首音节会展开几百个模糊行，在排序比较里现查会让每个键多出几十毫秒（#12547）。
+    let mut ranks: Vec<i64> = Vec::with_capacity(rows.len());
+    let mut learned = false;
+    for row in rows.iter() {
+        let matched =
+            is_candidate(row) && weights.matches(&row.canonical_pinyin, &row.word, row.weight);
+        learned |= matched;
+        ranks.push(if matched || !row.fuzzy {
+            row.weight
+        } else {
+            i64::MIN
+        });
+    }
     if !learned {
         return;
     }
@@ -2170,29 +2234,14 @@ fn promote_learned_fuzzy_rows(rows: &mut [WordItem], user_db: &std::path::Path) 
                     row.pinyin.bytes().filter(|&byte| byte != b'\'').count() == coverage
                 })
                 .count();
-        let bucket = &mut rows[start..end];
-        let positions: Vec<usize> = bucket
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| row.source.is_dictionary().then_some(index))
+        let positions: Vec<usize> = (start..end)
+            .filter(|&index| rows[index].source.is_dictionary())
             .collect();
-        let mut dictionary: Vec<WordItem> = positions
-            .iter()
-            .map(|&index| bucket[index].clone())
-            .collect();
-        dictionary.sort_by_key(|row| {
-            let learned = !row.fuzzy
-                || has_matching_user_weight(
-                    user_db,
-                    PersonalDictionaryKind::Pinyin,
-                    &row.canonical_pinyin,
-                    &row.word,
-                    row.weight,
-                );
-            std::cmp::Reverse(if learned { row.weight } else { i64::MIN })
-        });
+        let mut order = positions.clone();
+        order.sort_by_key(|&index| std::cmp::Reverse(ranks[index]));
+        let dictionary: Vec<WordItem> = order.iter().map(|&index| rows[index].clone()).collect();
         for (index, row) in positions.into_iter().zip(dictionary) {
-            bucket[index] = row;
+            rows[index] = row;
         }
         start = end;
     }
@@ -2887,6 +2936,24 @@ fn yield_stand_in_sentence_to_fuzzy_rows(result: &mut [WordItem]) {
     }
     // 稳定排序：只把覆盖全输入的模糊词库行挪到替补整句前面，不把低分模糊整句提到高分字面整句前面。
     result[..bucket].sort_by_key(|item| !(item.fuzzy && item.source.is_dictionary()));
+}
+
+/// 同一个词既能由纠错整句拼出（`xinqisan` 当作漏打 g 的 `xingqisan`），又是用户开启的模糊音读得到的词库整词时，留词库整词。合并按词去重、先到先留，纠错整句会顶掉整词，再连同纠错标记一起被 [`defer_corrected_rows`] 推到后面（#12303）。
+fn drop_corrected_sentences_with_fuzzy_words(
+    result: &mut Vec<WordItem>,
+    fuzzy_rows: &[WordItem],
+    raw: &str,
+) {
+    let letters = matched_letters(raw);
+    result.retain(|item| {
+        !(item.sentence_association
+            && !item.corrected_from.is_empty()
+            && fuzzy_rows.iter().any(|row| {
+                row.source.is_dictionary()
+                    && row.word == item.word
+                    && matched_letters(&row.pinyin) == letters
+            }))
+    });
 }
 
 /// 带纠错标记的行整组从第二页开头接上（字面行不够一页时接在全部字面行后面），两组内部先后不变。只在输入是合法全拼、纠错读法被延后时调用（#11772）：首页和首选归字面读法，打错了的用户翻一页仍看得到改正。

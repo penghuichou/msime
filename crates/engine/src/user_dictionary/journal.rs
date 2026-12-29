@@ -486,11 +486,13 @@ pub fn ensure_user_database(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Drop ranking rows left by the old rebalance staircase so installer replay cannot bury shipped frequencies such as 先/xian under negative weights. The reference ignores this statement's result (J:528-531): replay skips those rows anyway, so a busy journal must not fail the operation that asked for the journal.
+/// Drop ranking rows left by the old rebalance staircase so installer replay cannot bury shipped frequencies such as 先/xian under negative weights. The reference ignores this statement's result (J:528-531): replay skips those rows anyway, so a busy journal must not fail the operation that asked for it.
+///
+/// 每个会话第一次写学习记录时都会走到这里，而几乎总是一行也不用删。没有合适的索引时 SQLite 经主键逐条回表看权重，几十万条的日志要读完整份，用户第一次按空格就卡在这里（#12586）。`stale_pinyin_upserts` 只收要删的那些行，平时是空的；`INDEXED BY` 是因为没有统计信息时规划器仍会选主键。建索引在每份日志上只做一次，按表顺序扫一遍。
 pub(crate) fn drop_stale_pinyin_upserts(connection: &Connection) {
-    let _ = connection.execute(
-        "DELETE FROM user_dictionary_operations WHERE dictionary='pinyin' AND operation='upsert' AND weight < 1",
-        [],
+    let _ = connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS stale_pinyin_upserts ON user_dictionary_operations(weight) WHERE dictionary='pinyin' AND operation='upsert' AND weight < 1;\
+         DELETE FROM user_dictionary_operations INDEXED BY stale_pinyin_upserts WHERE dictionary='pinyin' AND operation='upsert' AND weight < 1;",
     );
 }
 
@@ -707,17 +709,35 @@ pub(crate) fn has_matching_user_weight(
     if key.is_empty() || value.is_empty() {
         return false;
     }
-    let Some(journal) = existing_journal(user_db) else {
-        return false;
-    };
-    journal
-        .prepare_cached(
-            "SELECT 1 FROM user_dictionary_operations WHERE dictionary=?1 AND key=?2 AND value=?3 AND operation='upsert' AND weight=?4",
-        )
-        .and_then(|mut statement| {
-            statement.exists(params![kind.journal_name(), key, value, weight])
-        })
-        .unwrap_or(false)
+    UserWeights::open(user_db, kind).is_some_and(|weights| weights.matches(key, value, weight))
+}
+
+/// 一次查询里逐行核对用户覆盖权重用的日志连接。整批候选共用它，不必每行重新检查路径、取连接。
+pub(crate) struct UserWeights {
+    journal: JournalConnection,
+    kind: PersonalDictionaryKind,
+}
+
+impl UserWeights {
+    /// 没有日志或打不开时为 `None`，不创建日志。
+    pub(crate) fn open(user_db: &Path, kind: PersonalDictionaryKind) -> Option<UserWeights> {
+        existing_journal(user_db).map(|journal| UserWeights { journal, kind })
+    }
+
+    /// 日志里有这个词条的 upsert 行，而且权重与候选当前的权重相同；读取失败时答否。
+    pub(crate) fn matches(&self, key: &str, value: &str, weight: i64) -> bool {
+        if key.is_empty() || value.is_empty() {
+            return false;
+        }
+        self.journal
+            .prepare_cached(
+                "SELECT 1 FROM user_dictionary_operations WHERE dictionary=?1 AND key=?2 AND value=?3 AND operation='upsert' AND weight=?4",
+            )
+            .and_then(|mut statement| {
+                statement.exists(params![self.kind.journal_name(), key, value, weight])
+            })
+            .unwrap_or(false)
+    }
 }
 
 /// A delete tombstone exists (J:611-621).
@@ -882,6 +902,41 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn user_weights_answer_a_batch_like_the_single_lookup() {
+        let dir = Dir::new();
+        let user_db = dir.journal();
+        let kind = PersonalDictionaryKind::Pinyin;
+        assert!(UserWeights::open(&user_db, kind).is_none());
+        assert!(!user_db.exists(), "只读的核对不创建日志");
+
+        upsert(&user_db, kind, "xing'qi", "星期", 900, "").unwrap();
+        upsert(&user_db, kind, "xing", "星", 500, "").unwrap();
+        tombstone(&user_db, kind, "xing", "星");
+        let weights = UserWeights::open(&user_db, kind).unwrap();
+        for (key, value, weight, expected) in [
+            ("xing'qi", "星期", 900, true),
+            ("xing'qi", "星期", 899, false),
+            ("xin'qi", "星期", 900, false),
+            ("xing", "星", 500, false),
+            ("", "星期", 900, false),
+            ("xing'qi", "", 900, false),
+        ] {
+            assert_eq!(
+                weights.matches(key, value, weight),
+                expected,
+                "{key} {value}"
+            );
+            assert_eq!(
+                has_matching_user_weight(&user_db, kind, key, value, weight),
+                expected
+            );
+        }
+        drop(weights);
+        let english = UserWeights::open(&user_db, PersonalDictionaryKind::English).unwrap();
+        assert!(!english.matches("xing'qi", "星期", 900));
+    }
+
     #[cfg(unix)]
     #[test]
     fn opening_a_journal_rejects_a_symlinked_path() {
@@ -1040,6 +1095,51 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// #12586：清理旧行只查那几行，不随日志变大而读完整份。
+    #[test]
+    fn stale_row_cleanup_looks_up_only_the_stale_rows() {
+        let dir = Dir::new();
+        let journal = dir.journal();
+        ensure_user_database(&journal).unwrap();
+        let connection = Connection::open(&journal).unwrap();
+        let plan: String = connection
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM user_dictionary_operations INDEXED BY stale_pinyin_upserts WHERE dictionary='pinyin' AND operation='upsert' AND weight < 1",
+                [],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("stale_pinyin_upserts"), "{plan}");
+        // 只收要删的行：普通的调频行和别的词库种类都不进这个索引。
+        upsert(
+            &journal,
+            PersonalDictionaryKind::Pinyin,
+            "ni'hao",
+            "你好",
+            9,
+            "",
+        )
+        .unwrap();
+        upsert(&journal, PersonalDictionaryKind::Wubi, "a", "工", 0, "").unwrap();
+        upsert(
+            &journal,
+            PersonalDictionaryKind::Pinyin,
+            "xian",
+            "先",
+            -3,
+            "",
+        )
+        .unwrap();
+        let indexed: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM user_dictionary_operations INDEXED BY stale_pinyin_upserts WHERE dictionary='pinyin' AND operation='upsert' AND weight < 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, 1);
     }
 
     #[test]
