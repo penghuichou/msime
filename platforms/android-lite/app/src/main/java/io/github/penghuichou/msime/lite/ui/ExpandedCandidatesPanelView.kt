@@ -303,19 +303,7 @@ class ExpandedCandidatesPanelView(
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
 
-                    val ssb = SpannableStringBuilder(item.word)
-                    if (item.annotation.isNotEmpty()) {
-                        val start = ssb.length
-                        ssb.append(" ").append(item.annotation)
-                        ssb.setSpan(RelativeSizeSpan(0.58f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        ssb.setSpan(
-                            ForegroundColorSpan(palette.candidateAnnotationText),
-                            start,
-                            ssb.length,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                    }
-                    text = ssb
+                    text = CandidateBarView.formatCandidateLabel(item, palette.candidateAnnotationText, 0.60f)
                     setOnClickListener {
                         feedback.performFeedback(FeedbackManager.KeyZone.LETTER)
                         listener?.onSelectCandidate(item.index)
@@ -336,13 +324,13 @@ class ExpandedCandidatesPanelView(
 
     private fun estimateSlotWeight(item: CandidateItem): Float {
         val cpCount = item.word.codePointCount(0, item.word.length)
-        val hasAnn = item.annotation.isNotEmpty()
+        val hasAnn = item.annotation.isNotEmpty() || item.displayText.isNotEmpty()
         return when {
             cpCount <= 1 && !hasAnn -> 1.0f
             cpCount <= 1 -> 1.3f
             cpCount == 2 && !hasAnn -> 1.55f
-            cpCount == 2 -> 1.95f
-            cpCount <= 4 -> 2.4f
+            cpCount == 2 -> 2.15f
+            cpCount <= 4 -> if (hasAnn) 2.9f else 2.4f
             else -> 3.4f
         }
     }

@@ -5,6 +5,7 @@
 
 pub mod contacts_lexicon;
 pub mod engine_bridge;
+pub mod misread_lexicon;
 pub mod mixed_lexicon;
 pub mod s2t;
 pub mod shuangpin_jianpin;
@@ -20,7 +21,7 @@ static ENGINE: EngineManager = EngineManager::new();
 fn to_jstring(env: &mut JNIEnv, resp: &EngineResponse) -> jstring {
     let json = serde_json::to_string(resp).unwrap_or_else(|e| {
         format!(
-            "{{\"ok\":false,\"handled\":false,\"error\":\"json serialize error: {}\",\"state\":{{\"composing\":false,\"preedit\":\"\",\"editingText\":\"\",\"dedicatedEnglish\":false,\"scheme\":\"\",\"localMode\":\"none\",\"spellingSymbols\":\"\",\"candidates\":[]}}}}",
+            "{{\"ok\":false,\"handled\":false,\"error\":\"json serialize error: {}\",\"state\":{{\"composing\":false,\"preedit\":\"\",\"editingText\":\"\",\"dedicatedEnglish\":false,\"scheme\":\"\",\"localMode\":\"none\",\"spellingSymbols\":\"\",\"rawAlnumJoinHint\":false,\"candidates\":[]}}}}",
             e
         )
     });
@@ -384,11 +385,12 @@ mod tests {
         assert!(cfg.learning);
         assert!(cfg.mixed_emoji);
         assert!(cfg.mixed_symbol);
+        assert!(cfg.misread_correction);
     }
 
     #[test]
     fn config_round_trips_camel_case_json() {
-        let json = r#"{"scheme":"quanpin","helpcodeEnabled":true,"helpcodeSchema":"ziranma","directHelpcode":false,"mixedEmoji":false,"mixedSymbol":true}"#;
+        let json = r#"{"scheme":"quanpin","helpcodeEnabled":true,"helpcodeSchema":"ziranma","directHelpcode":false,"mixedEmoji":false,"mixedSymbol":true,"misreadCorrection":false}"#;
         let cfg: LiteConfig = serde_json::from_str(json).expect("valid config json");
         assert_eq!(cfg.scheme, "quanpin");
         assert_eq!(cfg.helpcode_schema, "ziranma");
@@ -396,5 +398,6 @@ mod tests {
         assert!(cfg.direct_helpcode_slash);
         assert!(!cfg.mixed_emoji);
         assert!(cfg.mixed_symbol);
+        assert!(!cfg.misread_correction);
     }
 }

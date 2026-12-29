@@ -74,6 +74,10 @@ impl ShuangpinJianpinStore {
         }
     }
 
+    pub fn is_valid_two_key_code(&self, pair: &str) -> bool {
+        Self::is_valid_two_key(pair, &self.profile)
+    }
+
     /// 通过 `encode_shuangpin` 无法直接逆解，这里利用小鹤/自然码的合法零声母与声韵表快速判定两键是否为合法音节。
     fn is_valid_two_key(pair: &str, profile: &str) -> bool {
         if pair.len() != 2 || !pair.bytes().all(|b| b.is_ascii_lowercase()) {

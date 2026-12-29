@@ -1190,6 +1190,9 @@ class MsimeLiteService : InputMethodService() {
         } else {
             prefs.scheme = scheme
             prefs.shuangpinProfile = shuangpinProfile
+            if (!prefs.autoSpaceCjkEn) {
+                trimPendingEnAutoSpaceIfNeeded(currentInputConnection)
+            }
             currentLayer = KeyboardLayer.ALPHA_ZH
             lastAlphaLayer = KeyboardLayer.ALPHA_ZH
             syncConfigIfChanged()
@@ -1209,8 +1212,7 @@ class MsimeLiteService : InputMethodService() {
         return (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) || (code in 0xF900..0xFAFF)
     }
 
-    private fun isAsciiAlnum(c: Char): Boolean =
-        (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9')
+    private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
 
     private fun isAsciiLetter(c: Char): Boolean =
         (c in 'a'..'z') || (c in 'A'..'Z')
@@ -1218,8 +1220,30 @@ class MsimeLiteService : InputMethodService() {
     private fun isAutoSpaceTrimPunct(c: Char): Boolean =
         c in ",.!?;:)]}，。！？；：、）》】"
 
-    private fun needsCjkAsciiSpace(prev: Char, next: Char): Boolean {
-        return (isHanChar(prev) && isAsciiAlnum(next)) || (isAsciiAlnum(prev) && isHanChar(next))
+    /**
+     * 拆分为两个独立规则：
+     * - 汉字 ↔ 英文字母：由 `autoSpaceCjkEn` 控制
+     * - 数字 ↔ 汉字 / 英文字母：由 `autoSpaceDigit` 控制
+     */
+    private fun needsAutoSpaceBetween(prev: Char, next: Char): Boolean {
+        val cjkEn = (isHanChar(prev) && isAsciiLetter(next)) ||
+            (isAsciiLetter(prev) && isHanChar(next))
+        if (cjkEn) return prefs.autoSpaceCjkEn
+
+        val digitOther = (isAsciiDigit(prev) && (isHanChar(next) || isAsciiLetter(next))) ||
+            ((isHanChar(prev) || isAsciiLetter(prev)) && isAsciiDigit(next))
+        if (digitOther) return prefs.autoSpaceDigit
+
+        return false
+    }
+
+    private fun trimPendingEnAutoSpaceIfNeeded(ic: InputConnection?) {
+        if (!pendingEnAutoSpace || hadComposingInEditor || ic == null) return
+        val prev1 = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+        if (prev1 == " ") {
+            runCatching { ic.deleteSurroundingText(1, 0) }
+        }
+        pendingEnAutoSpace = false
     }
 
     private fun findAutoClosePair(text: String, prevChar: Char?): Pair<String, String>? {
@@ -1266,8 +1290,14 @@ class MsimeLiteService : InputMethodService() {
         val ic = currentInputConnection ?: return
         if (rawText.isEmpty()) return
 
-        // 英文词尾自动补空格后紧跟标点时，先回删多余尾随空格，避免出现 "hello ,"
-        if (pendingEnAutoSpace && isAutoSpaceTrimPunct(rawText.first()) && !hadComposingInEditor) {
+        // 纯英文词尾自动补空格后：紧跟标点，或（关掉对应自动空格开关时）紧跟中文/数字，回删多余尾随空格
+        val firstCh = rawText.first()
+        val shouldTrimPendingSpace = pendingEnAutoSpace && !hadComposingInEditor && (
+            isAutoSpaceTrimPunct(firstCh) ||
+                (isHanChar(firstCh) && !prefs.autoSpaceCjkEn) ||
+                (isAsciiDigit(firstCh) && !prefs.autoSpaceDigit)
+            )
+        if (shouldTrimPendingSpace) {
             val prev1 = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
             if (prev1 == " ") {
                 runCatching { ic.deleteSurroundingText(1, 0) }
@@ -1302,8 +1332,16 @@ class MsimeLiteService : InputMethodService() {
         }
 
         var out = rawText
-        if (allowAutoSpace && prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
-            if (needsCjkAsciiSpace(prevChar, rawText.first())) {
+        val prependEnWordSpace = allowAutoSpace &&
+            currentLayer == KeyboardLayer.ALPHA_ZH &&
+            prefs.enAutoSpaceAfterWord &&
+            !passwordField &&
+            !asciiPreferred &&
+            prevChar != null &&
+            isAsciiLetter(prevChar) &&
+            isAsciiLetter(rawText.first())
+        if (allowAutoSpace && !passwordField && !asciiPreferred && prevChar != null) {
+            if (prependEnWordSpace || needsAutoSpaceBetween(prevChar, rawText.first())) {
                 out = " $rawText"
             }
         }
@@ -1312,7 +1350,9 @@ class MsimeLiteService : InputMethodService() {
                 out = "$out "
             }
         }
+        // 仅在纯英文键盘下向词尾附带尾随空格；中文键盘下的英文词改由下一输入按开关决定是否前置空格，彻底避免关闭中英自动空格后串扰
         val didAppendEnSpace = appendEnTrailingSpace &&
+            currentLayer == KeyboardLayer.ALPHA_EN &&
             prefs.enAutoSpaceAfterWord &&
             !passwordField &&
             !asciiPreferred &&
@@ -1633,6 +1673,9 @@ class MsimeLiteService : InputMethodService() {
         userEnglishPreferred = wantEn
         lastAlphaLayer = if (wantEn) KeyboardLayer.ALPHA_EN else KeyboardLayer.ALPHA_ZH
         if (!numericField) {
+            if (!wantEn && !prefs.autoSpaceCjkEn) {
+                trimPendingEnAutoSpaceIfNeeded(currentInputConnection)
+            }
             currentLayer = lastAlphaLayer
             shiftState = ShiftState.OFF
             tempEnglishActive = false
@@ -1904,8 +1947,8 @@ class MsimeLiteService : InputMethodService() {
                 // 部分上屏并继续组字：合并为单次批量编辑，先 commitText 替换旧组字，再设置新组字
                 val prevChar = readPrevCharBeforeComposing(ic)
                 var out = resp.commit!!
-                if (prefs.autoSpaceCjkAscii && !passwordField && !asciiPreferred && prevChar != null) {
-                    if (needsCjkAsciiSpace(prevChar, out.first())) {
+                if (!passwordField && !asciiPreferred && prevChar != null) {
+                    if (needsAutoSpaceBetween(prevChar, out.first())) {
                         out = " $out"
                     }
                 }
@@ -1978,6 +2021,9 @@ class MsimeLiteService : InputMethodService() {
         commitPendingBeforeAction()
         setOverlay(ActiveOverlay.NONE)
         val nextEn = currentLayer != KeyboardLayer.ALPHA_EN
+        if (!nextEn && !prefs.autoSpaceCjkEn) {
+            trimPendingEnAutoSpaceIfNeeded(currentInputConnection)
+        }
         userEnglishPreferred = nextEn
         tempEnglishActive = false
         enteredNumpadForVMode = false
@@ -2232,6 +2278,9 @@ class MsimeLiteService : InputMethodService() {
                 if (text.length == 1 && tryRouteCharToLocalMode(text[0])) {
                     return
                 }
+                if (tryCommitAlnumJoinWithDigit(text)) {
+                    return
+                }
                 val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD
                 commitPendingAndThen {
                     commitTextSmart(
@@ -2335,6 +2384,51 @@ class MsimeLiteService : InputMethodService() {
         }
     }
 
+    /**
+     * 组字态下输入数字（如顶排下滑/上滑/长按 0-9 或数字键）时：
+     * 若当前处于临时英文/纯英文模式，或当前字母串拼不成完整中文拼音（如 ipv + 4、web + 3、h + 265、rtx + 5090），
+     * 直接将原始字母串与数字无缝拼接上屏，无需先按回车，且字母与数字间不插入空格。
+     */
+    private fun tryCommitAlnumJoinWithDigit(digitText: String): Boolean {
+        if (digitText.length != 1 || digitText[0] !in '0'..'9') return false
+        if (!engineReady || !currentState.composing) return false
+        if (currentState.localMode != EngineState.LOCAL_MODE_NONE) return false
+        if (!currentState.rawAlnumJoinHint) return false
+        val rawPrefix = currentState.editingText
+        if (rawPrefix.isEmpty()) return false
+
+        val joined = rawPrefix + digitText
+        val exitTemp = tempEnglishActive
+        if (exitTemp) tempEnglishActive = false
+        // 同步清空本地组字快照，防止快速连续滑数字（如 h + 2 + 6 + 5）读到过期 editingText
+        currentState = currentState.copy(
+            composing = false,
+            preedit = "",
+            editingText = "",
+            rawAlnumJoinHint = false,
+            candidates = emptyList(),
+        )
+        candidateBar?.updateCandidates("", emptyList())
+        if (activeOverlay == ActiveOverlay.EXPANDED_CANDIDATES) {
+            setOverlay(ActiveOverlay.NONE)
+        }
+        commitTextSmart(
+            rawText = joined,
+            allowAutoSpace = true,
+            allowPairedAutoClose = false,
+            allowEnPunctSpace = false,
+            appendEnTrailingSpace = false,
+        )
+        runEngine {
+            val resp = NativeEngine.command(EngineCommands.CANCEL)
+            if (exitTemp) {
+                runCatching { NativeEngine.setDedicatedEnglish(false) }
+            }
+            resp
+        }
+        return true
+    }
+
     private fun handleKeyLongPress(key: KeySpec) {
         if (key.action == KeyActionType.COMMA && currentLayer == KeyboardLayer.ALPHA_ZH && engineReady) {
             if (tempEnglishActive) {
@@ -2347,6 +2441,9 @@ class MsimeLiteService : InputMethodService() {
         val text = key.longPressText
         if (text.isNotEmpty()) {
             if (text.length == 1 && tryRouteCharToLocalMode(text[0])) {
+                return
+            }
+            if (tryCommitAlnumJoinWithDigit(text)) {
                 return
             }
             val isPadLayer = currentLayer == KeyboardLayer.NUMPAD || currentLayer == KeyboardLayer.PHONE_PAD

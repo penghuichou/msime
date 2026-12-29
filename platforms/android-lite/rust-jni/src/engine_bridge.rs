@@ -17,6 +17,9 @@ use msime_engine::{
 use serde::{Deserialize, Serialize};
 
 use crate::contacts_lexicon::{ContactsLexiconStore, CONTACTS_INDEX_BASE};
+use crate::misread_lexicon::{
+    convert_display_text_s2t, MisreadLexiconStore, MISREAD_INDEX_BASE,
+};
 use crate::mixed_lexicon::{MixedLexiconStore, MIXED_LEXICON_INDEX_BASE};
 use crate::s2t::S2tConverter;
 use crate::shuangpin_jianpin::{ShuangpinJianpinStore, JIANPIN_INDEX_BASE};
@@ -44,6 +47,55 @@ fn matches_single_syllable(raw_letters: &str, quanpin: &str, cfg: &LiteConfig) -
     } else {
         msime_engine::host::encode_shuangpin(quanpin, &cfg.shuangpin_profile)
             .is_some_and(|sp| sp == raw_letters)
+    }
+}
+
+/// 判断全拼小写串能否完整切分为合法普通话音节串（用于区分中文拼音与 `ipv`/`web`/`rtx` 等非拼音字母前缀）。
+fn is_complete_quanpin_spelling(lower: &str) -> bool {
+    let n = lower.len();
+    if n == 0 || !lower.is_ascii() {
+        return false;
+    }
+    let mut dp = vec![false; n + 1];
+    dp[0] = true;
+    for i in 1..=n {
+        let start = i.saturating_sub(6);
+        for j in start..i {
+            if dp[j] && msime_engine::host::is_shuangpin_syllable(&lower[j..i]) {
+                dp[i] = true;
+                break;
+            }
+        }
+    }
+    dp[n]
+}
+
+/// 判断组字态下用户滑动/长按输入数字时，是否应将原始字母串与数字直接无缝拼接（如 `ipv`+`4` -> `ipv4`、`web`+`3` -> `web3`）。
+fn compute_raw_alnum_join_hint(
+    snap: &msime_engine::SessionSnapshot,
+    cfg: &LiteConfig,
+    shuangpin_jianpin: &ShuangpinJianpinStore,
+) -> bool {
+    if snap.local_mode != LocalInputMode::None {
+        return false;
+    }
+    let editing = snap.editing_text.as_str();
+    if editing.is_empty() || !editing.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    if snap.dedicated_english || editing.len() == 1 {
+        return true;
+    }
+    let lower = editing.to_ascii_lowercase();
+    if cfg.scheme == "quanpin" {
+        !is_complete_quanpin_spelling(&lower)
+    } else {
+        let complete_sp = lower.len() % 2 == 0
+            && lower.as_bytes().chunks_exact(2).all(|pair| {
+                std::str::from_utf8(pair)
+                    .is_ok_and(|p| shuangpin_jianpin.is_valid_two_key_code(p))
+            });
+        !complete_sp
     }
 }
 
@@ -155,6 +207,9 @@ pub struct LiteConfig {
     /// 本地通讯录姓名词库开关（默认关闭，仅读取姓名，不读联系方式）
     #[serde(default)]
     pub contacts_enabled: bool,
+    /// 常见误读拼音纠错开关（如 tengman / tgmj -> 藤蔓(wàn)，上屏仅词本身，默认开）
+    #[serde(default = "default_true")]
+    pub misread_correction: bool,
 }
 
 fn default_scheme() -> String {
@@ -213,6 +268,7 @@ impl Default for LiteConfig {
             traditional_chinese: false,
             shuangpin_jianpin: true,
             contacts_enabled: false,
+            misread_correction: true,
         }
     }
 }
@@ -223,6 +279,8 @@ pub struct CandidateDto {
     pub index: usize,
     pub word: String,
     pub annotation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -235,6 +293,7 @@ pub struct EngineStateDto {
     pub scheme: String,
     pub local_mode: String,
     pub spelling_symbols: String,
+    pub raw_alnum_join_hint: bool,
     pub candidates: Vec<CandidateDto>,
 }
 
@@ -283,6 +342,7 @@ struct ActiveEngine {
     config: LiteConfig,
     geometry: Option<Arc<KeyGeometry>>,
     mixed_lexicon: MixedLexiconStore,
+    misread_lexicon: MisreadLexiconStore,
     s2t: Arc<S2tConverter>,
     shuangpin_jianpin: ShuangpinJianpinStore,
     contacts: ContactsLexiconStore,
@@ -461,6 +521,7 @@ impl EngineManager {
         snap: &msime_engine::SessionSnapshot,
         cfg: &LiteConfig,
         mixed_lexicon: &MixedLexiconStore,
+        misread_lexicon: &MisreadLexiconStore,
         s2t: &S2tConverter,
         shuangpin_jianpin: &mut ShuangpinJianpinStore,
         contacts: &ContactsLexiconStore,
@@ -497,6 +558,7 @@ impl EngineManager {
                     index: idx,
                     word,
                     annotation,
+                    display_text: String::new(),
                 });
                 if out.len() >= MAX_CANDIDATES {
                     break;
@@ -570,6 +632,7 @@ impl EngineManager {
                         index: idx,
                         word,
                         annotation: ann,
+                        display_text: String::new(),
                     },
                     source,
                     skip_s2t: false,
@@ -596,6 +659,7 @@ impl EngineManager {
                                 index: RAW_CANDIDATE_INDEX,
                                 word: typed.to_owned(),
                                 annotation: String::new(),
+                                display_text: String::new(),
                             },
                             source: CandidateSource::Generated,
                             skip_s2t: true,
@@ -612,6 +676,7 @@ impl EngineManager {
                             index: RAW_CANDIDATE_INDEX,
                             word: typed.to_owned(),
                             annotation: String::new(),
+                            display_text: String::new(),
                         },
                         source: CandidateSource::Generated,
                         skip_s2t: true,
@@ -702,6 +767,7 @@ impl EngineManager {
                                 index: m.virtual_index,
                                 word: m.word,
                                 annotation: String::new(),
+                                display_text: String::new(),
                             },
                             source: CandidateSource::Database,
                             skip_s2t: false,
@@ -739,6 +805,7 @@ impl EngineManager {
                         index: m.virtual_index,
                         word: m.word.to_owned(),
                         annotation: String::new(),
+                        display_text: String::new(),
                     },
                     source: CandidateSource::Multilingual,
                     skip_s2t: false,
@@ -782,6 +849,7 @@ impl EngineManager {
                         index: m.virtual_index,
                         word: m.name,
                         annotation: "联系人".to_owned(),
+                        display_text: String::new(),
                     },
                     source: CandidateSource::Generated,
                     skip_s2t: true,
@@ -841,6 +909,7 @@ impl EngineManager {
                                 index: vidx,
                                 word: companion.to_owned(),
                                 annotation: String::new(),
+                                display_text: String::new(),
                             },
                             source: CandidateSource::Emoji,
                             skip_s2t: true,
@@ -873,11 +942,65 @@ impl EngineManager {
                                 index: vidx,
                                 word: sym.to_owned(),
                                 annotation: String::new(),
+                                display_text: String::new(),
                             },
                             source: CandidateSource::Emoji,
                             skip_s2t: true,
                         },
                     );
+                }
+            }
+        }
+
+        // Rule 5.6: 常见误读拼音纠错（如 tengman / tgmj -> 藤蔓(wàn)，上屏仅保留纯净词本身）。
+        // 若当前首选已是覆盖整段输入的真实词典整词（如 faxiao -> 发小），放在第 2 位不抢首选；
+        // 否则（如 tengman 无对应常用整词）直接排在第 1 位。
+        if !dedicated_en
+            && cfg.misread_correction
+            && !raw_letters.is_empty()
+            && snap
+                .editing_text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'\'')
+        {
+            let misread_hits = misread_lexicon.lookup(&raw_letters);
+            if !misread_hits.is_empty() {
+                let mut lead_cursor = 0usize;
+                let mut second_cursor = if rows.is_empty() { 0 } else { 1 };
+                for m in misread_hits {
+                    if let Some(dup_pos) = rows.iter().position(|r| r.dto.word == m.word) {
+                        rows.remove(dup_pos);
+                        if dup_pos < second_cursor {
+                            second_cursor = second_cursor.saturating_sub(1);
+                        }
+                    }
+                    let target_len = m.word.chars().count();
+                    let has_real_first = rows.first().is_some_and(|r| {
+                        matches!(
+                            r.source,
+                            CandidateSource::Database | CandidateSource::UserDatabase
+                        ) && r.dto.word.chars().count() == target_len
+                    });
+                    let row = Row {
+                        dto: CandidateDto {
+                            index: m.virtual_index,
+                            word: m.word.to_owned(),
+                            annotation: String::new(),
+                            display_text: m.display_text.to_owned(),
+                        },
+                        source: CandidateSource::Generated,
+                        skip_s2t: false,
+                    };
+                    if has_real_first && !rows.is_empty() {
+                        let pos = second_cursor.min(rows.len());
+                        rows.insert(pos, row);
+                        second_cursor += 1;
+                    } else {
+                        let pos = lead_cursor.min(rows.len());
+                        rows.insert(pos, row);
+                        lead_cursor += 1;
+                        second_cursor = second_cursor.max(lead_cursor);
+                    }
                 }
             }
         }
@@ -892,6 +1015,10 @@ impl EngineManager {
                     )
                 {
                     r.dto.word = s2t.convert(&r.dto.word);
+                    if !r.dto.display_text.is_empty() {
+                        r.dto.display_text =
+                            convert_display_text_s2t(&r.dto.display_text, |s| s2t.convert(s));
+                    }
                 }
                 if deduped.iter().any(|existing| existing.word == r.dto.word) {
                     continue;
@@ -913,10 +1040,13 @@ impl EngineManager {
     fn snapshot_dto(active: &mut ActiveEngine) -> EngineStateDto {
         let snap = active.session.display_snapshot();
         let composing = !snap.preedit.is_empty() || !snap.editing_text.is_empty();
+        let raw_alnum_join_hint =
+            compute_raw_alnum_join_hint(&snap, &active.config, &active.shuangpin_jianpin);
         let candidates = Self::display_candidates(
             &snap,
             &active.config,
             &active.mixed_lexicon,
+            &active.misread_lexicon,
             &active.s2t,
             &mut active.shuangpin_jianpin,
             &active.contacts,
@@ -930,6 +1060,7 @@ impl EngineManager {
             scheme: snap.scheme.name().to_owned(),
             local_mode: Self::local_mode_name(snap.local_mode).to_owned(),
             spelling_symbols: snap.spelling_symbols,
+            raw_alnum_join_hint,
             candidates,
         }
     }
@@ -962,7 +1093,11 @@ impl EngineManager {
     }
 
     fn is_symbol_extra_index(index: usize) -> bool {
-        (SYMBOL_EXTRA_INDEX_BASE..RAW_CANDIDATE_INDEX).contains(&index)
+        (SYMBOL_EXTRA_INDEX_BASE..MISREAD_INDEX_BASE).contains(&index)
+    }
+
+    fn is_misread_index(index: usize) -> bool {
+        (MISREAD_INDEX_BASE..RAW_CANDIDATE_INDEX).contains(&index)
     }
 
     pub fn init(
@@ -1022,6 +1157,7 @@ impl EngineManager {
 
         let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let misread_lexicon = MisreadLexiconStore::build(&cfg.scheme, &cfg.shuangpin_profile);
         let s2t = Arc::new(S2tConverter::load_from_dir(&res_path));
         let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
         let contacts = ContactsLexiconStore::load(
@@ -1042,6 +1178,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            misread_lexicon,
             s2t,
             shuangpin_jianpin,
             contacts,
@@ -1114,6 +1251,7 @@ impl EngineManager {
 
         let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let misread_lexicon = MisreadLexiconStore::build(&cfg.scheme, &cfg.shuangpin_profile);
         let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
         let contacts = ContactsLexiconStore::load(
             &user_path,
@@ -1133,6 +1271,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            misread_lexicon,
             s2t: prev_s2t,
             shuangpin_jianpin,
             contacts,
@@ -1230,7 +1369,10 @@ impl EngineManager {
             let ok = active.contacts.pin(index);
             return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
         }
-        if Self::is_jianpin_index(index) || Self::is_symbol_extra_index(index) {
+        if Self::is_jianpin_index(index)
+            || Self::is_symbol_extra_index(index)
+            || Self::is_misread_index(index)
+        {
             return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.pin(index);
@@ -1253,7 +1395,10 @@ impl EngineManager {
             let ok = active.contacts.remove(index);
             return EngineResponse::ok(ok, None, Self::snapshot_dto(active));
         }
-        if Self::is_jianpin_index(index) || Self::is_symbol_extra_index(index) {
+        if Self::is_jianpin_index(index)
+            || Self::is_symbol_extra_index(index)
+            || Self::is_misread_index(index)
+        {
             return EngineResponse::ok(false, None, Self::snapshot_dto(active));
         }
         let res = active.session.remove(index);
@@ -1324,6 +1469,20 @@ impl EngineManager {
                 Self::snapshot_dto(active),
             ));
         }
+        if Self::is_misread_index(index) {
+            let word = active.misread_lexicon.word_for_index(index)?;
+            let out_word = if active.config.traditional_chinese {
+                active.s2t.convert(word)
+            } else {
+                word.to_owned()
+            };
+            active.session.command(Command::Cancel);
+            return Some(EngineResponse::ok(
+                true,
+                Some(out_word),
+                Self::snapshot_dto(active),
+            ));
+        }
         None
     }
 
@@ -1358,6 +1517,7 @@ impl EngineManager {
                 &snap,
                 &active.config,
                 &active.mixed_lexicon,
+                &active.misread_lexicon,
                 &active.s2t,
                 &mut active.shuangpin_jianpin,
                 &active.contacts,
@@ -1628,6 +1788,7 @@ impl EngineManager {
         }
         let main_db = paths.dictionary(msime_engine::assets::MAIN_DICTIONARY);
         let mixed_lexicon = MixedLexiconStore::load(&user_path, &cfg.scheme, &cfg.shuangpin_profile);
+        let misread_lexicon = MisreadLexiconStore::build(&cfg.scheme, &cfg.shuangpin_profile);
         let shuangpin_jianpin = ShuangpinJianpinStore::new(main_db.clone(), &cfg.shuangpin_profile);
         let contacts = ContactsLexiconStore::load(
             &user_path,
@@ -1647,6 +1808,7 @@ impl EngineManager {
             config: cfg,
             geometry: prev_geom,
             mixed_lexicon,
+            misread_lexicon,
             s2t: prev_s2t,
             shuangpin_jianpin,
             contacts,
@@ -2191,6 +2353,93 @@ mod smoke_tests {
             }),
             "mixedEmoji=true must still emit emoji when mixedSymbol=false, got: {:?}",
             last.state.candidates
+        );
+
+        // 验证常见误读拼音纠错（tgmj -> 藤蔓(wàn)，上屏仅藤蔓；faxn -> 发小 #1，发酵(jiào) #2）
+        let cfg_misread = serde_json::json!({
+            "scheme": "shuangpin",
+            "shuangpinProfile": "xiaohe",
+            "misreadCorrection": true,
+            "mixedCjkEnglish": true
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg_misread).ok);
+        for ch in b"tgmj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(2).any(|c| c.word == "藤蔓" && c.display_text == "藤蔓(wàn)"),
+            "Expected '藤蔓(wàn)' in top 2 for Xiaohe 'tgmj', got: {:?}",
+            last.state.candidates
+        );
+        let tm_idx = last
+            .state
+            .candidates
+            .iter()
+            .find(|c| c.word == "藤蔓")
+            .unwrap()
+            .index;
+        assert_eq!(mgr.select_candidate(tm_idx).commit.as_deref(), Some("藤蔓"));
+
+        for ch in b"faxn" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.candidates.iter().take(3).any(|c| c.word == "发酵" && c.display_text == "发酵(jiào)"),
+            "Expected '发酵(jiào)' in top 3 for Xiaohe 'faxn', got: {:?}",
+            last.state.candidates
+        );
+
+        // 关闭 misreadCorrection 后不再出现误读纠错项
+        let cfg_no_misread = serde_json::json!({
+            "scheme": "shuangpin",
+            "shuangpinProfile": "xiaohe",
+            "misreadCorrection": false
+        })
+        .to_string();
+        assert!(mgr.reconfigure(&cfg_no_misread).ok);
+        for ch in b"tgmj" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last.state.candidates.iter().any(|c| c.display_text == "藤蔓(wàn)"),
+            "misreadCorrection=false must not emit misread candidates"
+        );
+
+        // 验证英数混合词（ipv -> IPv4/IPv6 + raw_alnum_join_hint=true，web -> Web3，nihc -> raw_alnum_join_hint=false）
+        mgr.command(3);
+        for ch in b"ipv" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.raw_alnum_join_hint
+                && last.state.candidates.iter().any(|c| c.word == "IPv4")
+                && last.state.candidates.iter().any(|c| c.word == "IPv6"),
+            "Expected IPv4/IPv6 and raw_alnum_join_hint=true for 'ipv', got: {:?}",
+            last.state
+        );
+        mgr.command(3);
+        for ch in b"web" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            last.state.raw_alnum_join_hint && last.state.candidates.iter().any(|c| c.word == "Web3"),
+            "Expected Web3 and raw_alnum_join_hint=true for 'web', got: {:?}",
+            last.state
+        );
+        mgr.command(3);
+        for ch in b"nihc" {
+            last = mgr.input_char(*ch, false);
+            assert!(last.ok);
+        }
+        assert!(
+            !last.state.raw_alnum_join_hint,
+            "Expected raw_alnum_join_hint=false for valid Shuangpin 'nihc'"
         );
 
         mgr.shutdown();

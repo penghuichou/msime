@@ -274,10 +274,31 @@ class LitePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PAIRED_PUNCT_EN, true)
         set(value) = prefs.edit().putBoolean(KEY_PAIRED_PUNCT_EN, value).apply()
 
-    /** 盘古之白：中文与英文/数字之间自动插入空格 */
-    var autoSpaceCjkAscii: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_SPACE_CJK_ASCII, true)
-        set(value) = prefs.edit().putBoolean(KEY_AUTO_SPACE_CJK_ASCII, value).apply()
+    /** 常见误读拼音纠错开关（如 tengman -> 藤蔓(wàn)，上屏仅保留词本身，默认开） */
+    var misreadCorrection: Boolean
+        get() = prefs.getBoolean(KEY_MISREAD_CORRECTION, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MISREAD_CORRECTION, value).apply()
+            bumpConfigVersion()
+        }
+
+    /** 英文单词与中文间自动加空格（升级时自动继承旧 auto_space_cjk_ascii 开关值） */
+    var autoSpaceCjkEn: Boolean
+        get() = if (prefs.contains(KEY_AUTO_SPACE_CJK_EN)) {
+            prefs.getBoolean(KEY_AUTO_SPACE_CJK_EN, true)
+        } else {
+            prefs.getBoolean(KEY_AUTO_SPACE_CJK_ASCII, true)
+        }
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SPACE_CJK_EN, value).apply()
+
+    /** 数字与中英文间自动加空格（升级时自动继承旧 auto_space_cjk_ascii 开关值） */
+    var autoSpaceDigit: Boolean
+        get() = if (prefs.contains(KEY_AUTO_SPACE_DIGIT)) {
+            prefs.getBoolean(KEY_AUTO_SPACE_DIGIT, true)
+        } else {
+            prefs.getBoolean(KEY_AUTO_SPACE_CJK_ASCII, true)
+        }
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SPACE_DIGIT, value).apply()
 
     var doubleSpacePeriod: Boolean
         get() = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, false)
@@ -710,6 +731,7 @@ class LitePrefs(context: Context) {
         put("traditionalChinese", traditionalChinese)
         put("shuangpinJianpin", shuangpinJianpin)
         put("contactsEnabled", contactsNameEnabled)
+        put("misreadCorrection", misreadCorrection)
     }.toString()
 
     companion object {
@@ -793,6 +815,9 @@ class LitePrefs(context: Context) {
         private const val KEY_PAIRED_PUNCT_ZH = "paired_punct_zh"
         private const val KEY_PAIRED_PUNCT_EN = "paired_punct_en"
         private const val KEY_AUTO_SPACE_CJK_ASCII = "auto_space_cjk_ascii"
+        private const val KEY_AUTO_SPACE_CJK_EN = "auto_space_cjk_en"
+        private const val KEY_AUTO_SPACE_DIGIT = "auto_space_digit"
+        private const val KEY_MISREAD_CORRECTION = "misread_correction"
         private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val KEY_EN_SPACE_AFTER_PUNCT = "en_space_after_punct"
         private const val KEY_EN_AUTO_SPACE_WORD = "en_auto_space_word"

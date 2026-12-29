@@ -636,19 +636,7 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, candidateFontSizeSp)
                 typeface = if (pos == 0) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
 
-                val ssb = SpannableStringBuilder(item.word)
-                if (item.annotation.isNotEmpty()) {
-                    val start = ssb.length
-                    ssb.append(" ").append(item.annotation)
-                    ssb.setSpan(RelativeSizeSpan(0.62f), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    ssb.setSpan(
-                        ForegroundColorSpan(palette.candidateAnnotationText),
-                        start,
-                        ssb.length,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
-                }
-                text = ssb
+                text = formatCandidateLabel(item, palette.candidateAnnotationText, 0.64f)
                 setTextColor(if (pos == 0) palette.candidateFirstText else palette.candidateText)
                 setOnClickListener { listener?.onCandidateClick(item.index) }
                 setOnLongClickListener { v ->
@@ -657,6 +645,38 @@ class CandidateBarView(context: Context) : LinearLayout(context) {
                 }
             }
             candidateContainer.addView(tv, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    companion object {
+        /** 渲染候选词文本：优先使用带错字正音标注的 displayText（括号内容小号淡色），并附加辅助码/联系人注释。 */
+        fun formatCandidateLabel(
+            item: CandidateItem,
+            annotationColor: Int,
+            annotationScale: Float,
+        ): CharSequence {
+            val base = item.displayText.ifEmpty { item.word }
+            val ssb = SpannableStringBuilder(base)
+            if (item.displayText.isNotEmpty()) {
+                var idx = 0
+                while (idx < base.length) {
+                    val open = base.indexOf('(', idx)
+                    if (open < 0) break
+                    val close = base.indexOf(')', open + 1)
+                    if (close < 0) break
+                    val end = close + 1
+                    ssb.setSpan(RelativeSizeSpan(annotationScale), open, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(ForegroundColorSpan(annotationColor), open, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    idx = end
+                }
+            }
+            if (item.annotation.isNotEmpty()) {
+                val start = ssb.length
+                ssb.append(" ").append(item.annotation)
+                ssb.setSpan(RelativeSizeSpan(annotationScale), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(ForegroundColorSpan(annotationColor), start, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return ssb
         }
     }
 }

@@ -158,6 +158,56 @@ const ENTRIES: &[LexiconEntry] = &[
     LexiconEntry { word: "MPV车型", tokens: &[A("mpv"), P("che"), P("xing")] },
     LexiconEntry { word: "GDP增长", tokens: &[A("gdp"), P("zeng"), P("zhang")] },
     LexiconEntry { word: "NBA比赛", tokens: &[A("nba"), P("bi"), P("sai")] },
+    // 常见英文 + 数字混合词（协议、格式、硬件、开发与生活高频）
+    LexiconEntry { word: "IPv4", tokens: &[A("ipv")] },
+    LexiconEntry { word: "IPv6", tokens: &[A("ipv")] },
+    LexiconEntry { word: "IPv4", tokens: &[A("ipv"), P("si")] },
+    LexiconEntry { word: "IPv6", tokens: &[A("ipv"), P("liu")] },
+    LexiconEntry { word: "Web3", tokens: &[A("web")] },
+    LexiconEntry { word: "Web2", tokens: &[A("web")] },
+    LexiconEntry { word: "Web3", tokens: &[A("web"), P("san")] },
+    LexiconEntry { word: "HTTP2", tokens: &[A("http")] },
+    LexiconEntry { word: "HTTP3", tokens: &[A("http")] },
+    LexiconEntry { word: "HTML5", tokens: &[A("html")] },
+    LexiconEntry { word: "CSS3", tokens: &[A("css")] },
+    LexiconEntry { word: "Vue3", tokens: &[A("vue")] },
+    LexiconEntry { word: "Python3", tokens: &[A("python")] },
+    LexiconEntry { word: "UTF-8", tokens: &[A("utf")] },
+    LexiconEntry { word: "Base64", tokens: &[A("base")] },
+    LexiconEntry { word: "SHA256", tokens: &[A("sha")] },
+    LexiconEntry { word: "MD5", tokens: &[A("md"), P("wu")] },
+    LexiconEntry { word: "MP4", tokens: &[A("mp")] },
+    LexiconEntry { word: "MP3", tokens: &[A("mp")] },
+    LexiconEntry { word: "MP4", tokens: &[A("mp"), P("si")] },
+    LexiconEntry { word: "MP3", tokens: &[A("mp"), P("san")] },
+    LexiconEntry { word: "H264", tokens: &[A("h"), P("er"), P("si")] },
+    LexiconEntry { word: "H265", tokens: &[A("h"), P("er"), P("wu")] },
+    LexiconEntry { word: "Wi-Fi 6", tokens: &[A("wifi")] },
+    LexiconEntry { word: "Wi-Fi 7", tokens: &[A("wifi")] },
+    LexiconEntry { word: "USB-C", tokens: &[A("usb")] },
+    LexiconEntry { word: "USB3", tokens: &[A("usb")] },
+    LexiconEntry { word: "GPT-4", tokens: &[A("gpt")] },
+    LexiconEntry { word: "GPT-4o", tokens: &[A("gpt")] },
+    LexiconEntry { word: "GPT-5", tokens: &[A("gpt")] },
+    LexiconEntry { word: "Win11", tokens: &[A("win")] },
+    LexiconEntry { word: "Win10", tokens: &[A("win")] },
+    LexiconEntry { word: "TLS1.3", tokens: &[A("tls")] },
+    LexiconEntry { word: "OAuth2", tokens: &[A("oauth")] },
+    LexiconEntry { word: "PS5", tokens: &[A("ps")] },
+    LexiconEntry { word: "K8s", tokens: &[A("kbs")] },
+    LexiconEntry { word: "B2B", tokens: &[A("btb")] },
+    LexiconEntry { word: "B2C", tokens: &[A("btc")] },
+    LexiconEntry { word: "C2C", tokens: &[A("ctc")] },
+    LexiconEntry { word: "O2O", tokens: &[A("oto")] },
+    LexiconEntry { word: "5G", tokens: &[P("wu"), A("g")] },
+    LexiconEntry { word: "4G", tokens: &[P("si"), A("g")] },
+    LexiconEntry { word: "6G", tokens: &[P("liu"), A("g")] },
+    LexiconEntry { word: "4K", tokens: &[P("si"), A("k")] },
+    LexiconEntry { word: "8K", tokens: &[P("ba"), A("k")] },
+    LexiconEntry { word: "2K", tokens: &[P("er"), A("k")] },
+    LexiconEntry { word: "3D", tokens: &[P("san"), A("d")] },
+    LexiconEntry { word: "2D", tokens: &[P("er"), A("d")] },
+    LexiconEntry { word: "A4", tokens: &[A("a"), P("si")] },
 ];
 
 /// 按方案将单个全拼音节转为对应键码（与 `crates/engine/src/shuangpin/profile.rs` 严格一致）。
@@ -445,6 +495,16 @@ mod tests {
         assert_eq!(xh.lookup("txu", true, "linear", 2)[0].word, "T恤");
         assert_eq!(xh.lookup("cww", true, "linear", 2)[0].word, "C位");
         assert_eq!(xh.lookup("xgl", true, "linear", 2)[0].word, "X光");
+        let ipv_hits: Vec<&str> = xh
+            .lookup("ipv", true, "linear", 2)
+            .into_iter()
+            .map(|m| m.word)
+            .collect();
+        assert!(ipv_hits.contains(&"IPv4") && ipv_hits.contains(&"IPv6"));
+        assert!(xh
+            .lookup("web", true, "linear", 2)
+            .iter()
+            .any(|m| m.word == "Web3"));
 
         let zrm = MixedLexiconStore::load(&dir, "shuangpin", "ziranma");
         assert_eq!(zrm.lookup("cpj", true, "linear", 2)[0].word, "C盘");

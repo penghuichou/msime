@@ -6,6 +6,7 @@ data class CandidateItem(
     val index: Int,
     val word: String,
     val annotation: String,
+    val displayText: String = "",
 )
 
 data class EngineState(
@@ -16,6 +17,7 @@ data class EngineState(
     val scheme: String = "shuangpin",
     val localMode: String = LOCAL_MODE_NONE,
     val spellingSymbols: String = "",
+    val rawAlnumJoinHint: Boolean = false,
     val candidates: List<CandidateItem> = emptyList(),
 ) {
     companion object {
@@ -201,6 +203,7 @@ object NativeEngine {
                             index = c.optInt("index", i),
                             word = c.optString("word", ""),
                             annotation = c.optString("annotation", ""),
+                            displayText = c.optString("displayText", ""),
                         )
                     )
                 }
@@ -213,6 +216,7 @@ object NativeEngine {
                 scheme = stateObj.optString("scheme", "shuangpin"),
                 localMode = stateObj.optString("localMode", EngineState.LOCAL_MODE_NONE),
                 spellingSymbols = stateObj.optString("spellingSymbols", ""),
+                rawAlnumJoinHint = stateObj.optBoolean("rawAlnumJoinHint", false),
                 candidates = candidates,
             )
         } else {

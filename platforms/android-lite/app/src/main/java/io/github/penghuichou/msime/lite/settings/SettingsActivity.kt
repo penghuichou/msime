@@ -251,7 +251,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         val corrSub = buildString {
             append(if (prefs.touchCorrection) "触点容错开" else "触点容错关")
-            if (prefs.autoSpaceCjkAscii) append(" · 中英自动空格")
+            if (prefs.misreadCorrection) append(" · 误读纠错")
+            if (prefs.autoSpaceCjkEn || prefs.autoSpaceDigit) append(" · 自动空格")
             if (prefs.pairedPunctZh || prefs.pairedPunctEn) append(" · 成对补全")
         }
 
@@ -476,12 +477,20 @@ class SettingsActivity : AppCompatActivity() {
             box.addView(buildSwitchRow("漏打 / 多打字母纠正", "整句输入时容忍个别漏敲或多敲", prefs.autocorrectMissingExtra) {
                 prefs.autocorrectMissingExtra = it
             })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("常见误读拼音纠错", "按常见误读打字也能出词并在错字旁标正音（如 tengman → 藤蔓(wàn)），上屏仅保留词本身", prefs.misreadCorrection) {
+                prefs.misreadCorrection = it
+            })
         })
 
         addSectionHeader("排版、符号与建议")
         contentColumn.addView(buildSectionCard { box ->
-            box.addView(buildSwitchRow("中英 / 数字间自动加空格", "中文与英文、数字混排时自动插入空格（盘古之白）", prefs.autoSpaceCjkAscii) {
-                prefs.autoSpaceCjkAscii = it
+            box.addView(buildSwitchRow("英文单词与中文间自动加空格", "中文与英文单词混排时自动插入空格", prefs.autoSpaceCjkEn) {
+                prefs.autoSpaceCjkEn = it
+            })
+            box.addView(buildHairlineDivider())
+            box.addView(buildSwitchRow("数字与中英文间自动加空格", "数字与中文或英文混排时自动插入空格（小数点与密码框除外）", prefs.autoSpaceDigit) {
+                prefs.autoSpaceDigit = it
             })
             box.addView(buildHairlineDivider())
             box.addView(buildSwitchRow("中文成对符号自动补全", "输入 “ ‘ （ 《 【 「 时自动补全右半并居中光标，空括号退格双删", prefs.pairedPunctZh) {
